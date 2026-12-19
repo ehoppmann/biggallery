@@ -16,10 +16,14 @@ export function fileUrl(listing, index) {
 }
 
 export class Viewer {
-  /** @param {HTMLElement} root the #viewer element */
-  constructor(root) {
+  /**
+   * @param {HTMLElement} root the #viewer element
+   * @param {() => void} onError called when the shown image cannot be loaded
+   */
+  constructor(root, onError) {
     this.root = root;
     this.img = /** @type {HTMLImageElement} */ (root.querySelector('img'));
+    this.img.addEventListener('error', () => { if (this.img.getAttribute('src')) onError(); });
     /** @type {Listing | null} */ this.listing = null;
     this.index = -1;
     /** @type {HTMLImageElement[]} */ this.preloads = [];
@@ -36,9 +40,12 @@ export class Viewer {
    * @param {number} index
    */
   show(listing, index) {
+    const unchanged = this.isOpen && this.listing !== null && this.listing.loc === listing.loc
+      && this.listing.names[this.index] === listing.names[index];
     this.listing = listing;
     this.index = index;
     this.root.hidden = false;
+    if (unchanged) return;
     this.img.removeAttribute('src');
     this.img.alt = listing.names[index];
     this.img.src = fileUrl(listing, index);

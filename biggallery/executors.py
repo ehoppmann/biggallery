@@ -10,6 +10,7 @@ never touches the photo filesystem, so a hung share cannot starve it.
 """
 import asyncio
 import contextlib
+import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
@@ -128,6 +129,14 @@ class Executors:
         :return: the callable's result
         """
         return await asyncio.get_running_loop().run_in_executor(self._cpu, fn, *args)
+
+    def close_fd(self, fd):
+        """Close ``fd`` on the io pool without waiting (closing a descriptor that a stuck read is using can block).
+
+        :param int fd: file descriptor
+        """
+        future = self._io.submit(os.close, fd)
+        future.add_done_callback(lambda f: f.exception())
 
     def stats(self):
         """Return gate counters for ``/api/stats``.

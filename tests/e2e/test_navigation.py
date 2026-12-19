@@ -1,4 +1,5 @@
 from conftest import click_item, wait_painted
+from tools.fixturelib import labelled
 
 
 def sidebar_rows(page):
@@ -55,3 +56,44 @@ def test_back_closes_viewer_and_reload_restores_it(page, live_server, many_image
     page.reload()
     page.wait_for_function("window.__bg && window.__bg.state.listing && !document.getElementById('viewer').hidden")
     assert page.text_content('#status').startswith('img_5.jpg')
+
+
+def test_viewer_freezes_grid_and_esc_stays_in_app(page, live_server, many_images):
+    base = live_server(many_images)
+    page.goto(base)
+    wait_painted(page)
+    click_item(page, 2)
+    page.wait_for_function("!document.getElementById('viewer').hidden")
+    url = page.url
+    for key in ('PageDown', 'End', 'ArrowDown', ' '):
+        page.keyboard.press(key)
+    assert page.evaluate("document.querySelector('.grid-scroller').scrollTop") == 0
+    fresh = page.context.new_page()
+    fresh.goto(url)
+    fresh.wait_for_function("window.__bg && !document.getElementById('viewer').hidden")
+    fresh.keyboard.press('Escape')
+    fresh.wait_for_function("document.getElementById('viewer').hidden")
+    assert fresh.url.startswith(base) and '#' in fresh.url
+    fresh.close()
+
+
+def test_refresh_keeps_sidebar_scroll_and_shown_image(page, live_server, tmp_path):
+    root = tmp_path / 'many_dirs'
+    for n in range(150):
+        (root / f'dir_{n}').mkdir(parents=True)
+    for n in range(1, 6):
+        labelled(n, (200, 150)).jpegsave(str(root / f'img_{n}.jpg'), Q=70)
+    page.goto(live_server(root))
+    page.wait_for_function('window.__bg && window.__bg.state.listing')
+    page.evaluate("document.querySelector('#sidebar .list-scroller').scrollTop = 1200")
+    page.evaluate("window.__bg.grid.callbacks.onOpen(window.__bg.state.listing.names.indexOf('img_3.jpg'))")
+    page.wait_for_function("document.querySelector('#viewer img').complete && "
+                           "document.querySelector('#viewer img').naturalWidth > 0")
+    src = page.get_attribute('#viewer img', 'src')
+    gen = page.evaluate('window.__bg.state.listing.gen')
+    labelled(99, (200, 150)).jpegsave(str(root / 'img_0.jpg'), Q=70)
+    page.keyboard.press('r')
+    page.wait_for_function(f"window.__bg.state.listing.gen !== '{gen}'")
+    assert page.evaluate("document.querySelector('#sidebar .list-scroller').scrollTop") == 1200
+    assert page.get_attribute('#viewer img', 'src') == src
+    assert page.text_content('#status').startswith('img_3.jpg')

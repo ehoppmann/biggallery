@@ -212,6 +212,7 @@ def media_type(head):
     """Return the image MIME type indicated by a file's first bytes (application/octet-stream if unknown).
 
     :param bytes head: at least the first 12 bytes
+    :return: the MIME type
     :rtype: str
     """
     if head.startswith(b'\xff\xd8\xff'):

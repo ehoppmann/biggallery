@@ -197,16 +197,17 @@ async def api_open(request):
 
 
 class _Descriptor:
-    """An open file descriptor that is closed exactly once (by the body or by the response's background task)."""
+    # An open file descriptor closed exactly once, on the io pool: closing it on the event loop could block
+    # behind a read stuck on a hung share.
 
-    def __init__(self, fd):
+    def __init__(self, fd, executors):
         self.fd = fd
+        self._ex = executors
 
     def close(self):
-        """Close the descriptor if it is still open."""
         fd, self.fd = self.fd, None
         if fd is not None:
-            os.close(fd)
+            self._ex.close_fd(fd)
 
 
 def _open_original(src):
@@ -235,28 +236,32 @@ async def api_file(request):
         return Response(status_code=503, headers={'retry-after': '5'})
     except OSError:
         return Response(status_code=404)
-    descriptor = _Descriptor(fd)
+    descriptor = _Descriptor(fd, c.executors)
     etag = f'"{size}-{mtime_ns}"'
-    if request.headers.get('if-none-match') == etag:
+    headers = {'etag': etag, 'cache-control': 'private, no-cache'}
+    if request.headers.get('if-none-match') == etag or request.method == 'HEAD':
         descriptor.close()
-        return Response(status_code=304, headers={'etag': etag})
+        status = 304 if request.method != 'HEAD' else 200
+        return Response(status_code=status, media_type=vfs.media_type(head),
+                        headers={**headers, 'content-length': str(size)} if status == 200 else headers)
 
     async def body():
         try:
             offset = 0
-            while offset < size and descriptor.fd is not None:
+            while offset < size:
                 chunk = await c.executors.run_io(src.dev, os.pread, descriptor.fd, min(FILE_CHUNK_BYTES, size - offset),
                                                  offset)
                 if not chunk:
                     break
                 offset += len(chunk)
                 yield chunk
+        except DeviceDown:
+            pass
         finally:
             descriptor.close()
 
     return StreamingResponse(body(), media_type=vfs.media_type(head), background=BackgroundTask(descriptor.close),
-                             headers={'content-length': str(size), 'etag': etag,
-                                      'cache-control': 'private, max-age=86400'})
+                             headers={**headers, 'content-length': str(size)})
 
 
 async def api_recheck(request):

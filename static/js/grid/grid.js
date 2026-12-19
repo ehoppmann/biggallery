@@ -144,6 +144,14 @@ export class Grid {
     this.scroller.scrollTop = scrollTopFor(L, L.gap + Math.floor(item / L.cols) * L.pitchY + L.cell / 2 - y, height);
   }
 
+  /**
+   * Stop the grid scrolling (while the viewer covers it), so it is where the user left it afterwards.
+   * @param {boolean} frozen
+   */
+  setFrozen(frozen) {
+    this.scroller.style.overflowY = frozen ? 'hidden' : '';
+  }
+
   /** Forget failed tiles and ask for everything missing again (after the user asked to re-check). */
   recheck() {
     this.cache.clearBroken();

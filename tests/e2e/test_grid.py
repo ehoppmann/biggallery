@@ -1,4 +1,5 @@
 from conftest import N_IMAGES, click_item, labels, set_slider, wait_painted
+from tools.fixturelib import labelled
 
 
 def test_first_screen_paints_in_natural_order(page, live_server, many_images):
@@ -43,7 +44,6 @@ def test_open_folder_tile_and_go_back(page, live_server, tree):
 
 
 def test_listing_change_remaps_without_blanking(page, live_server, tmp_path):
-    from tools.fixturelib import labelled
     root = tmp_path / 'remap'
     root.mkdir()
     for n in range(1, 301):

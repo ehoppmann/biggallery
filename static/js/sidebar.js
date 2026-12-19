@@ -34,10 +34,11 @@ export class Sidebar {
 
   /** @param {Listing} listing */
   setListing(listing) {
+    const sameFolder = this.listing !== null && this.listing.loc === listing.loc;
     this.listing = listing;
     this.hasUp = listing.crumbs.length > 1;
     this.rows.style.height = `${(listing.nContainers + (this.hasUp ? 1 : 0)) * ROW_HEIGHT}px`;
-    this.scroller.scrollTop = 0;
+    if (!sameFolder) this.scroller.scrollTop = 0;
     this.render();
   }
 

@@ -4,7 +4,8 @@
  * wiring between the WebSocket channel and the grid.
  *
  * History entries: `#<loc>` for a folder, `#<loc>/<gen>/<index>` for an image in the viewer. Opening an image
- * pushes an entry (so Back closes the viewer); stepping with the arrow keys replaces it.
+ * pushes an entry marked `opened` (so Back, and Esc, return to the grid); stepping with the arrow keys replaces
+ * it.
  */
 import { Channel, PROTOCOL_VERSION, fetchListing, openChild, recheck } from './api.js';
 import { Grid } from './grid/grid.js';
@@ -13,13 +14,20 @@ import { Sidebar } from './sidebar.js';
 import { Viewer } from './viewer.js';
 
 /** @typedef {import('./api.js').Listing} Listing */
+/** @typedef {'push' | 'replace' | 'none'} HistoryMode */
+/** @typedef {{loc: string, gen?: string, index?: number, name?: string}} ViewRef */
+
+const SCROLL_KEYS = new Set(['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' ']);
 
 /** @type {{listing: Listing | null, loading: boolean}} */
 const state = { listing: null, loading: false };
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 const crumbs = /** @type {HTMLElement} */ (document.getElementById('crumbs'));
 const slider = /** @type {HTMLInputElement} */ (document.getElementById('size'));
-const viewer = new Viewer(/** @type {HTMLElement} */ (document.getElementById('viewer')));
+const viewer = new Viewer(/** @type {HTMLElement} */ (document.getElementById('viewer')), () => {
+  setStatus('Cannot show this image (it may have changed, or its share is not responding)');
+  refresh();
+});
 
 let navSeq = 0;
 /** @type {Grid} */
@@ -38,24 +46,18 @@ const channel = new Channel({
     } else if (msg.t === 'scan_progress' && state.loading) {
       setStatus(`Scanning… ${msg.scanned.toLocaleString()} entries`);
     } else if (msg.t === 'listing_gone' && state.listing && msg.loc === state.listing.loc) {
-      goUp();
+      goUp('replace');
     }
   },
   onFrame: (frame, bytes) => grid.receive(frame, bytes),
 });
 grid = new Grid(/** @type {HTMLElement} */ (document.getElementById('grid')), channel, { onOpen: open });
 const sidebar = new Sidebar(/** @type {HTMLElement} */ (document.getElementById('sidebar')),
-  { onOpen: open, onUp: goUp });
+  { onOpen: open, onUp: () => goUp('push') });
 
 /** @param {string} text */
 function setStatus(text) {
   status.textContent = text;
-}
-
-/** @param {Listing} listing */
-function showCounts(listing) {
-  setStatus(`${(listing.names.length - listing.nContainers).toLocaleString()} images, `
-    + `${listing.nContainers.toLocaleString()} folders`);
 }
 
 /** @param {[string, string][]} path */
@@ -71,120 +73,125 @@ function renderCrumbs(path) {
     const a = document.createElement('a');
     a.textContent = name;
     a.title = name;
-    a.addEventListener('click', () => navigate(loc));
+    a.addEventListener('click', () => navigate({ loc }));
     crumbs.appendChild(a);
   });
 }
 
 /**
- * Show folder `loc` ('root' for the root), optionally opening image `index` of generation `gen` in the viewer.
- * @param {string} loc
- * @param {{push?: boolean, gen?: string, index?: number, name?: string}} [opts]
+ * Show a listing (new folder, or a new generation of the current one) everywhere it appears.
+ * @param {Listing} listing
  */
-async function navigate(loc, opts = {}) {
-  const push = opts.push ?? true;
-  const seq = ++navSeq;
-  setStatus('Loading…');
-  channel.send({ t: 'view', loc });
-  state.loading = true;
-  let listing;
-  try {
-    listing = await fetchListing(loc);
-  } catch (err) {
-    if (seq !== navSeq) return;
-    state.loading = false;
-    if (loc !== 'root') return navigate('root', { push });
-    setStatus(`Cannot list folder: ${err}`);
-    return;
-  }
-  if (seq !== navSeq) return;
-  state.loading = false;
-  const sameFolder = state.listing && state.listing.loc === listing.loc && state.listing.gen === listing.gen;
+function showListing(listing) {
+  const previous = state.listing;
   state.listing = listing;
-  channel.send({ t: 'view', loc: listing.loc });
-  if (!sameFolder) {
-    grid.setListing(listing, sliderSize);
-    sidebar.setListing(listing);
-    renderCrumbs(listing.crumbs);
-  }
-  const index = resolveIndex(listing, opts);
+  if (previous && previous.loc === listing.loc) grid.updateListing(listing);
+  else grid.setListing(listing, sliderSize);
+  sidebar.setListing(listing);
+  renderCrumbs(listing.crumbs);
+}
+
+/**
+ * Put the UI in the state for item `index` of the current listing (-1: the grid) and record it in history.
+ * @param {number} index
+ * @param {HistoryMode} mode
+ */
+function applyView(index, mode) {
+  const listing = /** @type {Listing} */ (state.listing);
+  navSeq++;
+  const opened = mode === 'push' || (mode === 'replace' && history.state && history.state.opened);
   if (index >= 0) {
-    showImage(index, push ? 'push' : 'replace');
+    viewer.show(listing, index);
+    grid.setFrozen(true);
+    const images = listing.names.length - listing.nContainers;
+    setStatus(`${listing.names[index]} — ${(index - listing.nContainers + 1).toLocaleString()} / `
+      + `${images.toLocaleString()}`);
+    writeHistory(`${listing.loc}/${listing.gen}/${index}`, mode,
+      { gen: listing.gen, index, name: listing.names[index], opened });
   } else {
     viewer.close();
-    showCounts(listing);
-    writeHistory(listing.loc, push ? 'push' : 'replace');
+    grid.setFrozen(false);
+    setStatus(`${(listing.names.length - listing.nContainers).toLocaleString()} images, `
+      + `${listing.nContainers.toLocaleString()} folders`);
+    writeHistory(listing.loc, mode, {});
   }
 }
 
 /**
- * The item a history entry or URL refers to in `listing`: the same index if the generation matches, else
+ * @param {string} hash
+ * @param {HistoryMode} mode
+ * @param {object} extra
+ */
+function writeHistory(hash, mode, extra) {
+  if (mode === 'none') return;
+  const entry = { loc: /** @type {Listing} */ (state.listing).loc, ...extra };
+  if (mode === 'push') history.pushState(entry, '', `#${hash}`);
+  else history.replaceState(entry, '', `#${hash}`);
+}
+
+/**
+ * The item a reference points at in `listing`: the same index if the generation matches, else the image with
  * the same name, else -1.
  * @param {Listing} listing
- * @param {{gen?: string, index?: number, name?: string}} ref
+ * @param {ViewRef} ref
  * @returns {number}
  */
 function resolveIndex(listing, ref) {
-  if (ref.index === undefined || ref.index < 0) return -1;
-  if (ref.gen === listing.gen && listing.kinds[ref.index] === 'i') return ref.index;
+  if (ref.gen === listing.gen && ref.index !== undefined && listing.kinds[ref.index] === 'i') return ref.index;
   if (ref.name === undefined) return -1;
   const found = listing.names.indexOf(ref.name);
   return found >= 0 && listing.kinds[found] === 'i' ? found : -1;
 }
 
 /**
- * @param {string} hash
- * @param {'push' | 'replace'} mode
- * @param {object} [extra]
+ * Show the folder (and optionally the image) `ref` refers to ('root' for the root).
+ * @param {ViewRef} ref
+ * @param {HistoryMode} [mode]
  */
-function writeHistory(hash, mode, extra = {}) {
-  const listing = /** @type {Listing} */ (state.listing);
-  const entry = { loc: listing.loc, ...extra };
-  if (mode === 'push') history.pushState(entry, '', `#${hash}`);
-  else history.replaceState(entry, '', `#${hash}`);
+async function navigate(ref, mode = 'push') {
+  const seq = ++navSeq;
+  setStatus('Loading…');
+  channel.send({ t: 'view', loc: ref.loc });
+  state.loading = true;
+  let listing;
+  try {
+    listing = await fetchListing(ref.loc);
+  } catch (err) {
+    if (seq !== navSeq) return;
+    state.loading = false;
+    if (ref.loc !== 'root') return navigate({ loc: 'root' }, mode);
+    setStatus(`Cannot list folder: ${err}`);
+    return;
+  }
+  if (seq !== navSeq) return;
+  state.loading = false;
+  channel.send({ t: 'view', loc: listing.loc });
+  if (!state.listing || state.listing.loc !== listing.loc || state.listing.gen !== listing.gen) showListing(listing);
+  applyView(resolveIndex(listing, ref), mode);
 }
 
-/**
- * @param {number} index
- * @param {'push' | 'replace'} mode
- */
-function showImage(index, mode) {
-  const listing = /** @type {Listing} */ (state.listing);
-  viewer.show(listing, index);
-  const images = listing.names.length - listing.nContainers;
-  setStatus(`${listing.names[index]} — ${(index - listing.nContainers + 1).toLocaleString()} / ${images.toLocaleString()}`);
-  writeHistory(`${listing.loc}/${listing.gen}/${index}`, mode, { gen: listing.gen, index, name: listing.names[index] });
+/** @param {HistoryMode} mode */
+function goUp(mode) {
+  const path = state.listing ? state.listing.crumbs : [];
+  navigate({ loc: path.length > 1 ? path[path.length - 2][1] : 'root' }, mode);
 }
 
 function closeViewer() {
-  if (!viewer.isOpen || !state.listing) return;
-  if (history.state && history.state.index !== undefined && history.length > 1) {
-    history.back();
-  } else {
-    viewer.close();
-    showCounts(state.listing);
-    writeHistory(state.listing.loc, 'replace');
-  }
-}
-
-function goUp() {
-  const path = state.listing ? state.listing.crumbs : [];
-  navigate(path.length > 1 ? path[path.length - 2][1] : 'root');
+  if (!viewer.isOpen) return;
+  if (history.state && history.state.opened) history.back();
+  else applyView(-1, 'replace');
 }
 
 async function refresh() {
   if (!state.listing) return;
+  const seq = navSeq;
   const listing = await fetchListing(state.listing.loc);
-  if (!state.listing || listing.loc !== state.listing.loc || listing.gen === state.listing.gen) return;
-  const viewing = viewer.isOpen ? state.listing.names[viewer.index] : undefined;
-  state.listing = listing;
-  grid.updateListing(listing);
-  sidebar.setListing(listing);
-  renderCrumbs(listing.crumbs);
-  const index = viewing === undefined ? -1 : resolveIndex(listing, { index: 0, name: viewing });
-  if (index >= 0) showImage(index, 'replace');
-  else if (viewer.isOpen) closeViewer();
-  else showCounts(listing);
+  if (seq !== navSeq || !state.listing || listing.loc !== state.listing.loc || listing.gen === state.listing.gen) {
+    return;
+  }
+  const shown = viewer.isOpen ? state.listing.names[viewer.index] : undefined;
+  showListing(listing);
+  applyView(shown === undefined ? -1 : resolveIndex(listing, { loc: listing.loc, name: shown }), 'replace');
 }
 
 /** @param {number} index */
@@ -193,10 +200,10 @@ async function open(index) {
   if (!listing) return;
   const kind = listing.kinds[index];
   if (kind === 'i') {
-    showImage(index, 'push');
+    applyView(index, 'push');
   } else if (kind === 'd' || kind === 'z') {
     try {
-      navigate(await openChild(listing.loc, listing.gen, index));
+      navigate({ loc: await openChild(listing.loc, listing.gen, index) });
     } catch {
       refresh();
     }
@@ -216,50 +223,36 @@ function sliderSize(fit) {
   return { cell: fit * Math.pow(MAX_CELL / fit, v / 1000), fit: false };
 }
 
-function applySlider() {
-  const { cell, fit } = sliderSize(grid.fitCell());
-  grid.setCell(cell, fit);
+/** @returns {ViewRef} the view named by the URL hash (plus the name remembered in history, if any) */
+function hashRef() {
+  const [loc, gen, index] = location.hash.slice(1).split('/');
+  const name = history.state && history.state.name;
+  return { loc: loc || 'root', gen, index: index ? Number(index) : undefined, name };
 }
 
-slider.addEventListener('input', applySlider);
+slider.addEventListener('input', () => {
+  const { cell, fit } = sliderSize(grid.fitCell());
+  grid.setCell(cell, fit);
+});
 window.addEventListener('keydown', (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-  if (viewer.isOpen) {
-    if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
-      const next = viewer.neighbour(ev.key === 'ArrowRight' ? 1 : -1);
-      if (next >= 0) showImage(next, 'replace');
-      ev.preventDefault();
-    } else if (ev.key === 'Escape') {
-      closeViewer();
-    }
-    return;
-  }
   if (ev.key === 'r' && !ev.repeat && state.listing) {
     recheck(state.listing.loc, state.listing.gen).then(() => grid.recheck(), () => {});
   }
-});
-/** @returns {{loc: string, gen?: string, index?: number}} the location named by the URL hash */
-function parseHash() {
-  const [loc, gen, index] = location.hash.slice(1).split('/');
-  return { loc: loc || 'root', gen, index: index ? Number(index) : undefined };
-}
-
-window.addEventListener('popstate', (ev) => {
-  const entry = ev.state && ev.state.loc ? ev.state : parseHash();
-  if (state.listing && entry.loc === state.listing.loc) {
-    const index = resolveIndex(state.listing, entry);
-    if (index >= 0) {
-      viewer.show(state.listing, index);
-      setStatus(state.listing.names[index]);
-    } else {
-      viewer.close();
-      showCounts(state.listing);
-    }
-  } else {
-    navigate(entry.loc, { push: false, gen: entry.gen, index: entry.index, name: entry.name });
+  if (!viewer.isOpen) return;
+  if (ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') {
+    const next = viewer.neighbour(ev.key === 'ArrowRight' ? 1 : -1);
+    if (next >= 0) applyView(next, 'replace');
+  } else if (ev.key === 'Escape') {
+    closeViewer();
   }
+  if (SCROLL_KEYS.has(ev.key) || ev.key === 'ArrowRight' || ev.key === 'ArrowLeft') ev.preventDefault();
+});
+window.addEventListener('popstate', (ev) => {
+  const ref = ev.state && ev.state.loc ? ev.state : hashRef();
+  if (state.listing && ref.loc === state.listing.loc) applyView(resolveIndex(state.listing, ref), 'none');
+  else navigate(ref, 'none');
 });
 
 Object.defineProperty(window, '__bg', { value: { grid, state, navigate, viewer } });
-const initial = parseHash();
-navigate(initial.loc, { push: false, gen: initial.gen, index: initial.index });
+navigate(hashRef(), 'replace');

@@ -1,9 +1,11 @@
 import os
 import shutil
+import threading
 
 import pytest
 
-from biggallery.executors import DeviceDown
+from biggallery.executors import DeviceDown, Executors
+from biggallery.server import _Descriptor
 
 
 @pytest.fixture
@@ -61,3 +63,36 @@ def test_device_down_is_503(app_tree, client_for, monkeypatch):
     monkeypatch.setattr(client.app.state.components.executors, 'run_io', down)
     resp = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}')
     assert resp.status_code == 503 and resp.headers['retry-after']
+
+
+def test_head_and_revalidation_headers(app_tree, client_for):
+    client = client_for(app_tree)
+    listing = client.get('/api/list').json()
+    i = image_index(listing, 'top_1.jpg')
+    url = f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}'
+    head = client.head(url)
+    assert head.status_code == 200 and head.content == b''
+    assert head.headers['content-length'] == str((app_tree / 'top_1.jpg').stat().st_size)
+    assert client.get(url).headers['cache-control'] == 'private, no-cache'
+
+
+def test_descriptors_close_off_the_event_loop():
+    ex = Executors()
+    r, w = os.pipe()
+    closed_on = []
+    real = os.close
+
+    def spy(fd):
+        closed_on.append(threading.current_thread().name)
+        real(fd)
+    os.close = spy
+    try:
+        d = _Descriptor(r, ex)
+        d.close()
+        d.close()
+        ex.shutdown()
+        ex._io.shutdown(wait=True)
+    finally:
+        os.close = real
+        real(w)
+    assert len(closed_on) == 1 and closed_on[0].startswith('bg-io')

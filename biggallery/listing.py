@@ -175,6 +175,7 @@ class ListingService:
         :param str loc_id: location id
         :param str gen: generation the client saw
         :param int index: item index
+        :return: the source descriptor
         :rtype: vfs.FileSource
         """
         listing = self._current(loc_id, gen)
