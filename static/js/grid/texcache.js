@@ -304,7 +304,13 @@ export class TexCache {
    * @param {number} index
    */
   invalidate(index) {
+    if (index >= this.n) return;
     for (let t = 0; t < TIERS.length; t++) this.freeSlot(t, index);
+    this.pending = this.pending.filter((tile) => {
+      if (tile.index !== index) return true;
+      this.settle(tile);
+      return false;
+    });
     this.broken[index] = 0;
     this.refresh(index);
   }
@@ -341,6 +347,55 @@ export class TexCache {
     const row = Math.floor(index / DATA_WIDTH);
     if (row < this.dirtyMin) this.dirtyMin = row;
     if (row > this.dirtyMax) this.dirtyMax = row;
+  }
+
+  /** Forget which items failed, so they are requested again (the user asked to re-check). */
+  clearBroken() {
+    for (let i = 0; i < this.n; i++) {
+      if (this.broken[i]) {
+        this.broken[i] = 0;
+        this.refresh(i);
+      }
+    }
+  }
+
+  /**
+   * Re-index everything after the listing changed: item `i` of the new listing was item `newToOld[i]`
+   * (-1 if new). Tiles of items that disappeared are freed; queued uploads are dropped (and acked).
+   * @param {Int32Array} newToOld
+   * @param {number} n new item count
+   */
+  remap(newToOld, n) {
+    for (const tile of this.pending) this.settle(tile);
+    const oldToNew = new Int32Array(this.n).fill(-1);
+    for (let i = 0; i < n; i++) if (newToOld[i] >= 0) oldToNew[newToOld[i]] = i;
+    for (let l = 0; l < this.depth; l++) {
+      const owners = this.slotOwner[l];
+      if (!owners) continue;
+      const stack = /** @type {Int32Array} */ (this.freeStack[l]);
+      for (let s = 0; s < owners.length; s++) {
+        if (owners[s] < 0) continue;
+        const moved = oldToNew[owners[s]];
+        if (moved < 0) stack[this.freeTop[l]++] = s;
+        owners[s] = moved;
+      }
+    }
+    const remapArray = (/** @type {Int32Array | Uint8Array} */ old, /** @type {Int32Array | Uint8Array} */ fresh) => {
+      for (let i = 0; i < n; i++) if (newToOld[i] >= 0) fresh[i] = old[newToOld[i]];
+      return fresh;
+    };
+    this.itemSlot = this.itemSlot.map((old) => remapArray(old, new Int32Array(n).fill(-1)));
+    this.broken = /** @type {Uint8Array} */ (remapArray(this.broken, new Uint8Array(n)));
+    this.n = n;
+    this.pending = [];
+    this.pendingMark = TIERS.map(() => new Uint8Array(n));
+    this.orderedFor = NaN;
+    this.dataRows = Math.max(1, Math.ceil(n / DATA_WIDTH));
+    this.data = new Uint16Array(DATA_WIDTH * this.dataRows * 4);
+    for (let i = 0; i < n; i++) this.refresh(i);
+    for (let i = n; i < DATA_WIDTH * this.dataRows; i++) this.data[i * 4] = NONE;
+    this.dirtyMin = 0;
+    this.dirtyMax = this.dataRows - 1;
   }
 
   /** @returns {[number, number] | null} dirty data rows [first, last], cleared */

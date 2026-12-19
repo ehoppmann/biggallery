@@ -1,11 +1,11 @@
 // @ts-check
 /** Application shell: navigation, breadcrumbs, size slider and wiring between the channel and the grid. */
-import { Channel, PROTOCOL_VERSION, fetchListing, openChild } from './api.js';
+import { Channel, PROTOCOL_VERSION, fetchListing, openChild, recheck } from './api.js';
 import { Grid } from './grid/grid.js';
 import { MAX_CELL } from './grid/layout.js';
 
-/** @type {{listing: import('./api.js').Listing | null}} */
-const state = { listing: null };
+/** @type {{listing: import('./api.js').Listing | null, loading: boolean}} */
+const state = { listing: null, loading: false };
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 const crumbs = /** @type {HTMLElement} */ (document.getElementById('crumbs'));
 const slider = /** @type {HTMLInputElement} */ (document.getElementById('size'));
@@ -24,6 +24,8 @@ const channel = new Channel({
       grid.setLookahead(msg.lookahead_screens);
     } else if (msg.t === 'listing_changed' && state.listing && msg.loc === state.listing.loc) {
       refresh();
+    } else if (msg.t === 'scan_progress' && (!state.listing || msg.loc === state.listing.loc || state.loading)) {
+      setStatus(`Scanning… ${msg.scanned.toLocaleString()} entries`);
     }
   },
   onFrame: (frame, bytes) => grid.receive(frame, bytes),
@@ -63,30 +65,41 @@ async function navigate(loc, push = true) {
   setStatus('Loading…');
   channel.send({ t: 'view', loc });
   let listing;
+  state.loading = true;
   try {
     listing = await fetchListing(loc);
   } catch (err) {
+    state.loading = false;
     if (seq !== navSeq) return;
     if (loc !== 'root') return navigate('root', push);
     setStatus(`Cannot list folder: ${err}`);
     return;
   }
   if (seq !== navSeq) return;
+  state.loading = false;
   state.listing = listing;
   channel.send({ t: 'view', loc: listing.loc });
   grid.setListing(listing, sliderSize);
   renderCrumbs(listing.crumbs);
-  setStatus(`${listing.names.length - listing.nContainers} images, ${listing.nContainers} folders`);
+  showCounts(listing);
   if (push) history.pushState({ loc: listing.loc }, '', `#${listing.loc}`);
   else history.replaceState({ loc: listing.loc }, '', `#${listing.loc}`);
+}
+
+/** @param {import('./api.js').Listing} listing */
+function showCounts(listing) {
+  setStatus(`${(listing.names.length - listing.nContainers).toLocaleString()} images, `
+    + `${listing.nContainers.toLocaleString()} folders`);
 }
 
 async function refresh() {
   if (!state.listing) return;
   const listing = await fetchListing(state.listing.loc);
-  if (listing.gen === state.listing.gen) return;
+  if (!state.listing || listing.loc !== state.listing.loc || listing.gen === state.listing.gen) return;
   state.listing = listing;
-  grid.setListing(listing, sliderSize);
+  grid.updateListing(listing);
+  renderCrumbs(listing.crumbs);
+  showCounts(listing);
 }
 
 /** @param {number} index */
@@ -122,6 +135,13 @@ function applySlider() {
 }
 
 slider.addEventListener('input', applySlider);
+window.addEventListener('keydown', (ev) => {
+  if (ev.target instanceof HTMLInputElement || ev.metaKey || ev.ctrlKey || ev.altKey) return;
+  if (ev.key === 'r' && state.listing) {
+    grid.recheck();
+    recheck(state.listing.loc, state.listing.gen).catch(() => {});
+  }
+});
 window.addEventListener('popstate', (ev) => {
   if (ev.state && ev.state.loc) navigate(ev.state.loc, false);
 });

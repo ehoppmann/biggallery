@@ -5,7 +5,6 @@ import pytest
 
 from biggallery import thumbs, vfs
 from biggallery.jobs import ORIGIN_EXIF, ORIGIN_FULL, ThumbJob, Tile
-from biggallery.tiles import TileStore
 from biggallery.utils import jpeg_info, parse_exif
 from tools.fixturelib import build_exif_app1, camera_jpeg, exif_thumbnail, insert_app1
 
@@ -67,15 +66,18 @@ def test_no_preview_falls_back_or_returns_nothing(tmp_path):
     assert empty.tiles == [] and empty.origin == ORIGIN_EXIF
 
 
-def test_exif_never_replaces_full():
-    store = TileStore(1 << 20)
+@pytest.mark.parametrize('flush', [False, True])
+def test_exif_never_replaces_full(store, cache, flush):
     full = Tile(64, 4, 4, b'F' * 64, 0, b'F' * 64)
     exif = Tile(64, 4, 4, b'E' * 64, 0, b'E' * 64)
     store.put('k', (1, 1), [full], ORIGIN_FULL)
     store.put('k', (1, 1), [exif], ORIGIN_EXIF)
-    assert store.lookup([('k', 64)])[0].data == b'F' * 64
     store.put('j', (1, 1), [exif], ORIGIN_EXIF)
     store.put('j', (1, 1), [full], ORIGIN_FULL)
+    if flush:
+        cache.flush()
+        store._recent.clear()
+    assert store.lookup([('k', 64)])[0].data == b'F' * 64
     assert store.lookup([('j', 64)])[0].data == b'F' * 64
 
 

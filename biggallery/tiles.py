@@ -1,4 +1,8 @@
-"""The thumbnail store: lookups, storage, error bookkeeping and decoding stored tiles to raw RGBA."""
+"""The thumbnail store: lookups, storage, error bookkeeping and decoding stored tiles to raw RGBA.
+
+Backed by :class:`biggallery.cache.Cache` (SQLite). Recently written tiles are also kept in a small in-memory
+LRU, which both covers the moment before the writer thread commits them and serves hot lookups.
+"""
 import collections
 import io
 import threading
@@ -7,18 +11,19 @@ from typing import NamedTuple
 
 from PIL import Image
 
-from biggallery.config import TRANSIENT_ERROR_TTL_S
+from biggallery.config import RECENT_TILES_BYTES, TRANSIENT_ERROR_TTL_S
 from biggallery.jobs import FMT_WEBP, ORIGIN_EXIF, ORIGIN_FULL
 from biggallery.protocol import RECORD
 
 FMT_ERROR = 2
+FMT_INVALIDATE = 3
 _TRANSIENT_LIMIT = 2
 
 
 class Record(NamedTuple):
-    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP) or a cached error (``fmt`` FMT_ERROR, empty data).
+    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP), a cached error (FMT_ERROR) or an invalidation marker.
 
-    ``origin`` is ORIGIN_FULL or ORIGIN_EXIF (pixels from the embedded preview).
+    ``origin`` is ORIGIN_FULL or ORIGIN_EXIF; ``validator`` is the source's validator when it was stored.
     """
 
     width: int
@@ -26,6 +31,7 @@ class Record(NamedTuple):
     fmt: int
     data: bytes
     origin: str = ORIGIN_FULL
+    validator: tuple | None = None
 
     @property
     def wire_size(self):
@@ -37,6 +43,7 @@ class Record(NamedTuple):
 
 
 ERROR_RECORD = Record(0, 0, FMT_ERROR, b'')
+INVALIDATE_RECORD = Record(0, 0, FMT_INVALIDATE, b'')
 
 
 def to_rgba(records):
@@ -57,37 +64,54 @@ def to_rgba(records):
 
 
 class TileStore:
-    """In-memory tile store bounded by bytes, with deterministic and transient error tracking.
+    """Tiles and errors, persisted in the cache, with in-memory transient-error tracking.
 
     Keys are ``(source_key, tier)``. Thread-safe: lookups run on the cpu pool.
 
-    :param int max_bytes: approximate cap on stored tile bytes
+    :param cache: :class:`biggallery.cache.Cache`
+    :param int recent_bytes: cap of the in-memory LRU of recently written tiles
     """
 
-    def __init__(self, max_bytes):
-        self._max_bytes = max_bytes
-        self._bytes = 0
-        self._tiles = collections.OrderedDict()
-        self._errors = {}
+    def __init__(self, cache, recent_bytes=RECENT_TILES_BYTES):
+        self._cache = cache
+        self._recent = collections.OrderedDict()
+        self._recent_bytes = 0
+        self._recent_cap = recent_bytes
         self._transient = {}
+        self._tombstones = collections.Counter()
         self._lock = threading.Lock()
 
     def lookup(self, keys):
         """Look up tiles.
 
         :param list[tuple] keys: ``(source_key, tier)`` pairs
-        :return: a Record, ERROR_RECORD for a cached error, or None for a miss, per key
+        :return: a Record, an error Record (fmt FMT_ERROR) or None for a miss, per key
         :rtype: list
         """
-        out = []
+        out = [None] * len(keys)
+        missing = []
         with self._lock:
-            for key in keys:
-                rec = self._tiles.get(key)
+            for i, key in enumerate(keys):
+                rec = self._recent.get(key)
                 if rec is not None:
-                    self._tiles.move_to_end(key)
-                elif key[0] in self._errors:
-                    rec = ERROR_RECORD
-                out.append(rec)
+                    self._recent.move_to_end(key)
+                    out[i] = rec
+                else:
+                    missing.append(i)
+        if missing:
+            with self._lock:
+                missing = [i for i in missing if keys[i][0] not in self._tombstones]
+            rows = self._cache.get_tiles([keys[i] for i in missing])
+            errors = self._cache.get_errors([keys[i][0] for i, row in zip(missing, rows) if row is None])
+            for i, row in zip(missing, rows):
+                if row is not None:
+                    w, h, fmt, origin, validator, data = row
+                    out[i] = Record(w, h, fmt, data, origin, validator)
+                elif keys[i][0] in errors:
+                    out[i] = ERROR_RECORD._replace(validator=errors[keys[i][0]])
+        hits = [keys[i][0] for i in range(len(keys)) if out[i] is not None and out[i].fmt != FMT_ERROR]
+        if hits:
+            self._cache.touch(hits)
         return out
 
     def recently_failed(self, source_key):
@@ -110,23 +134,24 @@ class TileStore:
         """
         with self._lock:
             if origin == ORIGIN_FULL:
-                self._errors.pop(source_key, None)
                 self._transient.pop(source_key, None)
             for tile in tiles:
                 key = (source_key, tile.tier)
-                old = self._tiles.get(key)
+                old = self._recent.get(key)
                 if old is not None:
                     if origin == ORIGIN_EXIF and old.origin == ORIGIN_FULL:
                         continue
-                    del self._tiles[key]
-                    self._bytes -= len(old.data)
-                self._tiles[key] = Record(tile.width, tile.height, tile.fmt, tile.stored, origin)
-                self._bytes += len(tile.stored)
-            while self._bytes > self._max_bytes and self._tiles:
-                _, old = self._tiles.popitem(last=False)
-                self._bytes -= len(old.data)
+                    del self._recent[key]
+                    self._recent_bytes -= len(old.data)
+                self._recent[key] = Record(tile.width, tile.height, tile.fmt, tile.stored, origin, validator)
+                self._recent_bytes += len(tile.stored)
+            while self._recent_bytes > self._recent_cap and self._recent:
+                _, old = self._recent.popitem(last=False)
+                self._recent_bytes -= len(old.data)
+        self._cache.put_tiles(source_key, validator, [(t.tier, t.width, t.height, t.fmt, t.stored) for t in tiles],
+                              origin)
 
-    def put_error(self, source_key, validator, transient, device_healthy=True):
+    def put_error(self, source_key, validator, transient, device_healthy=True, message=''):
         """Record a failed job.
 
         Deterministic errors are cached until the source changes. Transient errors (I/O, timeout, crash) are
@@ -137,33 +162,49 @@ class TileStore:
         :param tuple validator: validator if known, else None
         :param bool transient: whether the failure may succeed on retry
         :param bool device_healthy: whether other work on the device was completing at the time
+        :param str message: reason, stored with deterministic errors
         :return: True if the error is now cached as deterministic
         :rtype: bool
         """
         with self._lock:
-            if not transient:
-                self._errors[source_key] = validator
-                return True
-            prev = self._transient.get(source_key)
-            count = 1
-            if prev is not None and prev[0] == validator and device_healthy:
-                count = prev[1] + 1
-            if count >= _TRANSIENT_LIMIT:
-                self._errors[source_key] = validator
+            if transient:
+                prev = self._transient.get(source_key)
+                count = prev[1] + 1 if prev is not None and prev[0] == validator and device_healthy else 1
+                if count < _TRANSIENT_LIMIT:
+                    self._transient[source_key] = (validator, count, time.monotonic())
+                    return False
                 self._transient.pop(source_key, None)
-                return True
-            self._transient[source_key] = (validator, count, time.monotonic())
-            return False
+        self._cache.put_error(source_key, validator, message)
+        return True
+
+    def invalidate(self, source_keys):
+        """Forget every tile and error of ``source_keys`` (their files changed).
+
+        :param list[str] source_keys: source keys
+        """
+        keys = set(source_keys)
+        with self._lock:
+            for key in [k for k in self._recent if k[0] in keys]:
+                self._recent_bytes -= len(self._recent.pop(key).data)
+            for key in keys:
+                self._transient.pop(key, None)
+            self._tombstones.update(keys)
+
+        def committed():
+            with self._lock:
+                self._tombstones.subtract(keys)
+                self._tombstones += collections.Counter()
+        self._cache.delete(keys, committed)
 
     def clear_errors(self, source_keys):
-        """Forget cached errors for ``source_keys`` (the user pressed re-check).
+        """Forget cached errors for ``source_keys`` (the user asked to re-check).
 
-        :param iterable source_keys: source keys
+        :param list[str] source_keys: source keys
         """
         with self._lock:
             for key in source_keys:
-                self._errors.pop(key, None)
                 self._transient.pop(key, None)
+        self._cache.clear_errors(source_keys)
 
     def stats(self):
         """Return counters for ``/api/stats``.
@@ -171,4 +212,5 @@ class TileStore:
         :rtype: dict
         """
         with self._lock:
-            return {'tiles': len(self._tiles), 'bytes': self._bytes, 'errors': len(self._errors)}
+            recent = len(self._recent)
+        return {'recent_tiles': recent, 'db_bytes': self._cache.size(), 'evictions': self._cache.evictions}

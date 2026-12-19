@@ -10,6 +10,11 @@ export class Labels {
     /** @type {number[]} */ this.shown = [];
   }
 
+  /** Forget which text each label shows (the listing changed, so indices now mean other names). */
+  invalidate() {
+    for (let k = 0; k < this.shown.length; k++) if (this.shown[k] >= 0) this.shown[k] = -2;
+  }
+
   /**
    * Position labels for items [first, end).
    * @param {import('./layout.js').Layout} L

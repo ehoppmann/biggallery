@@ -11,7 +11,9 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect
 
+from biggallery.cache import Cache
 from biggallery.config import IO_PERMITS_PER_DEVICE, PROTOCOL_VERSION
+from biggallery import vfs
 from biggallery.executors import DeviceDown, Executors
 from biggallery.listing import ListingService, StaleListing
 from biggallery.pool import WorkerPool
@@ -119,8 +121,10 @@ class Components:
         self.settings = settings
         self.executors = Executors(permits=settings.workers + IO_PERMITS_PER_DEVICE)
         self.pool = WorkerPool(settings.workers)
-        self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify)
-        self.tiles = TileStore(max_bytes=min(settings.cache_max, 2 * 1024 ** 3))
+        self.cache = Cache(os.path.join(settings.cache_dir, 'cache.sqlite'), settings.cache_max)
+        self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify,
+                                       cache=self.cache)
+        self.tiles = TileStore(self.cache)
         self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers)
         self.lag = LagProbe()
 
@@ -138,6 +142,7 @@ class Components:
             session.close()
         await self.pool.close()
         self.executors.shutdown()
+        self.cache.close()
 
     def notify(self, loc_id, msg):
         """Send ``msg`` to every session viewing ``loc_id``.
@@ -190,6 +195,22 @@ async def api_open(request):
     return JSONResponse({'loc': child})
 
 
+async def api_recheck(request):
+    """Re-check a folder (``POST ?loc=<id>&gen=<gen>``): forget cached errors, rescan, re-validate tiles."""
+    c = _components(request)
+    loc_id = request.query_params.get('loc', '')
+    listing = c.listings.peek(loc_id)
+    if listing is None or listing.gen != request.query_params.get('gen'):
+        return Response(status_code=409)
+    keys = [vfs.source_key(listing.source(c.settings.root, i)) for i in range(len(listing)) if listing.is_image(i)]
+    c.tiles.clear_errors(keys)
+    for session in c.scheduler.sessions:
+        if session.viewing == loc_id:
+            session.reset_validation()
+    asyncio.ensure_future(c.listings.get(loc_id, recheck=True))
+    return Response(status_code=204)
+
+
 async def api_stats(request):
     """Return counters used by tests and the perf suite."""
     c = _components(request)
@@ -206,10 +227,10 @@ async def ws_endpoint(websocket):
     """Serve one browser connection: wants and acks in, tile frames and notifications out."""
     c = websocket.app.state.components
     await websocket.accept()
-    session = Session(c.listings, c.executors, websocket.send_bytes, websocket.send_json,
+    session = Session(c.listings, c.tiles, c.executors, websocket.send_bytes, websocket.send_json,
                       c.settings.lookahead_screens, c.scheduler.wake, on_fail=websocket.close)
     c.scheduler.register(session)
-    sender = asyncio.ensure_future(session.run_sender())
+    tasks = [asyncio.ensure_future(session.run_sender()), asyncio.ensure_future(session.run_validator())]
     try:
         await session.send_json({'t': 'hello', 'v': PROTOCOL_VERSION,
                                  'lookahead_screens': c.settings.lookahead_screens})
@@ -227,13 +248,15 @@ async def ws_endpoint(websocket):
                 with contextlib.suppress(TypeError, ValueError):
                     session.on_ack(int(msg.get('bytes', 0)))
             elif kind == 'view':
-                session.viewing = msg.get('loc')
+                loc = msg.get('loc')
+                session.viewing = c.listings.root_id if loc == 'root' else loc
     except WebSocketDisconnect:
         pass
     finally:
         session.close()
         c.scheduler.unregister(session)
-        sender.cancel()
+        for task in tasks:
+            task.cancel()
 
 
 def create_app(settings, port=0):
@@ -259,6 +282,7 @@ def create_app(settings, port=0):
         Route('/', index_page),
         Route('/api/list', api_list),
         Route('/api/open', api_open),
+        Route('/api/recheck', api_recheck, methods=['POST']),
         Route('/api/stats', api_stats),
         WebSocketRoute('/ws', ws_endpoint),
         Mount('/static', app=StaticFiles(directory=STATIC_DIR), name='static'),

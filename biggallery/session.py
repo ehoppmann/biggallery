@@ -12,9 +12,10 @@ import logging
 import math
 from typing import NamedTuple
 
-from biggallery import protocol
-from biggallery.config import CREDIT_BYTES, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS
-from biggallery.tiles import FMT_ERROR, to_rgba
+from biggallery import protocol, vfs
+from biggallery.config import CREDIT_BYTES, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS, VALIDATE_BATCH
+from biggallery.executors import DeviceDown
+from biggallery.tiles import FMT_ERROR, FMT_INVALIDATE, INVALIDATE_RECORD, to_rgba
 from biggallery.utils import bitmap_indices, center_out_sorted
 
 log = logging.getLogger(__name__)
@@ -54,6 +55,7 @@ class Session:
     """State and sending loop for one browser connection.
 
     :param listings: :class:`biggallery.listing.ListingService`
+    :param tiles: :class:`biggallery.tiles.TileStore` (to drop tiles whose files changed)
     :param executors: :class:`biggallery.executors.Executors`
     :param send_bytes: coroutine function sending a binary message
     :param send_json: coroutine function sending a JSON message
@@ -62,8 +64,9 @@ class Session:
     :param on_fail: called if the sender loop fails (closes the connection)
     """
 
-    def __init__(self, listings, executors, send_bytes, send_json, lookahead_screens, on_room, on_fail=None):
+    def __init__(self, listings, tiles, executors, send_bytes, send_json, lookahead_screens, on_room, on_fail=None):
         self._listings = listings
+        self._tiles = tiles
         self._ex = executors
         self._send_bytes = send_bytes
         self._send_json = send_json
@@ -84,6 +87,9 @@ class Session:
         self._sent_seq = {}
         self._ready = collections.deque()
         self._ready_bytes = 0
+        self._to_validate = collections.deque()
+        self._validated = set()
+        self._validate_event = asyncio.Event()
 
     # --- messages from the client ---------------------------------------------------------------------
 
@@ -111,6 +117,8 @@ class Session:
         if self.want is None or self.want.stream != stream:
             self._queued = set()
             self._sent_seq = {}
+            self._validated = set()
+            self._to_validate.clear()
             self._drop_ready(lambda index: True)
         else:
             self._queued = {i for i in self._queued if window[0] <= i < window[1]}
@@ -195,6 +203,59 @@ class Session:
         self._event.set()
         return True
 
+    def note_hit(self, stream, index, key, validator):
+        """Schedule a check that the file behind a cached tile has not changed since it was stored.
+
+        Each index is checked once per stream; a mismatch drops the stored tiles and tells the client to drop
+        its copy (it will then ask again).
+
+        :param tuple stream: stream the tile was served for
+        :param int index: item index
+        :param str key: source key
+        :param tuple validator: validator stored with the tile
+        """
+        want = self.want
+        if validator is None or want is None or want.stream != stream or index in self._validated:
+            return
+        self._validated.add(index)
+        self._to_validate.append((index, key, validator))
+        self._validate_event.set()
+
+    def reset_validation(self):
+        """Check every cached tile again as it is next served (the user asked to re-check)."""
+        self._validated = set()
+
+    async def run_validator(self):
+        """Check served cache hits against their files, in batches, until the session closes."""
+        while not self.closed:
+            await self._validate_event.wait()
+            self._validate_event.clear()
+            while self._to_validate and not self.closed:
+                want = self.want
+                batch = [self._to_validate.popleft() for _ in range(min(VALIDATE_BATCH, len(self._to_validate)))]
+                try:
+                    now = await self._ex.run_io(want.listing.dev, vfs.stat_validators, [k for _, k, _ in batch])
+                except DeviceDown:
+                    continue
+                changed = [(index, key) for (index, key, old), new in zip(batch, now) if new != old]
+                if not changed:
+                    continue
+                self._tiles.invalidate([key for _, key in changed])
+                if self.want is not None and self.want.stream == want.stream:
+                    for index, _ in changed:
+                        self._invalidate(index)
+
+    def _invalidate(self, index):
+        self._drop_ready(lambda i: i == index)
+        self._sent_seq.pop(index, None)
+        self._queued.discard(index)
+        self._validated.discard(index)
+        if self.wants(self.want.stream, index):
+            self._ready.append((index, self.want.stream[2], INVALIDATE_RECORD))
+            self._ready_bytes += INVALIDATE_RECORD.wire_size
+            self._event.set()
+        self._on_room()
+
     def release(self, stream, index):
         """Forget that ``index`` was queued, so a later want may request it again.
 
@@ -205,9 +266,10 @@ class Session:
             self._queued.discard(index)
 
     def close(self):
-        """Mark the session closed and wake the sender so it exits."""
+        """Mark the session closed and wake the sender and validator so they exit."""
         self.closed = True
         self._event.set()
+        self._validate_event.set()
 
     # --- sending --------------------------------------------------------------------------------------
 
@@ -281,7 +343,7 @@ class Session:
             tier = rec_tier
         if not batch:
             return None
-        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, r in batch if r.fmt != FMT_ERROR]))
+        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, r in batch if r.fmt < FMT_ERROR]))
         if self.want is not None and self.want.stream == want.stream:
             queued, sent_seq = self._queued, self._sent_seq
         self._seq += 1
@@ -292,6 +354,9 @@ class Session:
                 queued.discard(index)
             if record.fmt == FMT_ERROR:
                 records.append((index, 0, protocol.REC_ERROR, 0, 0, b''))
+            elif record.fmt == FMT_INVALIDATE:
+                records.append((index, 0, protocol.REC_INVALIDATE, 0, 0, b''))
+                continue
             else:
                 records.append((index, 0, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
             if target:

@@ -11,7 +11,7 @@ import os
 import stat
 from typing import NamedTuple
 
-from biggallery.config import ARCHIVE_EXTS, IMAGE_EXTS, JPEG_EXTS, JUNK_NAMES
+from biggallery.config import ARCHIVE_EXTS, IMAGE_EXTS, JPEG_EXTS, JUNK_NAMES, SCAN_PROGRESS_EVERY
 
 KIND_DIR = 'd'
 KIND_ZIP = 'z'
@@ -158,13 +158,14 @@ def is_jpeg(name):
     return os.path.splitext(name)[1].lower() in JPEG_EXTS
 
 
-def scan_dir(root, rel):
+def scan_dir(root, rel, progress=None):
     """List the shown entries of a directory below the root, unsorted.
 
     Symlinks, dot-names, macOS junk and unsupported files are skipped.
 
     :param str root: canonical root
     :param tuple rel: directory components below the root
+    :param progress: optional ``progress(entries_seen)`` callback, called every few thousand entries
     :return: ``(st_dev, st_mtime_ns, [(name, kind), ...])``
     :rtype: tuple
     """
@@ -172,8 +173,12 @@ def scan_dir(root, rel):
     try:
         st = os.fstat(fd)
         entries = []
+        seen = 0
         with os.scandir(fd) as it:
             for entry in it:
+                seen += 1
+                if progress is not None and seen % SCAN_PROGRESS_EVERY == 0:
+                    progress(seen)
                 if entry.name.startswith('.') or entry.is_symlink():
                     continue
                 is_dir = entry.is_dir(follow_symlinks=False)
@@ -185,6 +190,22 @@ def scan_dir(root, rel):
         return st.st_dev, st.st_mtime_ns, entries
     finally:
         os.close(fd)
+
+
+def stat_validators(paths):
+    """Return ``(size, mtime_ns)`` for each path without following a final symlink, or None if it is gone.
+
+    :param list[str] paths: absolute paths
+    :rtype: list
+    """
+    out = []
+    for path in paths:
+        try:
+            st = os.stat(path, follow_symlinks=False)
+            out.append((st.st_size, st.st_mtime_ns))
+        except OSError:
+            out.append(None)
+    return out
 
 
 def open_source(src):

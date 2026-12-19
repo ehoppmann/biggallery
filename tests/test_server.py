@@ -97,7 +97,7 @@ def test_session_respects_credits():
 
         async def send_bytes(b):
             sent.append(b)
-        session = Session(Listings(), Executors(), send_bytes, None, 1.0, lambda: None)
+        session = Session(Listings(), None, Executors(), send_bytes, None, 1.0, lambda: None)
         assert session.on_want({'id': 1, 'loc': 'L', 'gen': listing.gen, 'tier': 512, 'cols': 4,
                                 'visible': [0, 40], 'window': [0, 40], 'missing': all_missing(40), 'seq': 0})
         assert not session.on_want({'id': 2, 'loc': 'L', 'gen': 'nope', 'tier': 512, 'cols': 4,

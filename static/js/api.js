@@ -51,6 +51,17 @@ export async function openChild(loc, gen, index) {
 }
 
 /**
+ * Ask the server to re-check a folder: forget cached errors, rescan, re-validate cached tiles.
+ * @param {string} loc
+ * @param {string} gen
+ */
+export async function recheck(loc, gen) {
+  const resp = await fetch(`/api/recheck?loc=${encodeURIComponent(loc)}&gen=${encodeURIComponent(gen)}`,
+    { method: 'POST' });
+  if (!resp.ok && resp.status !== 409) throw new HttpError(resp.status);
+}
+
+/**
  * Decode a binary tiles frame (see biggallery/protocol.py). Pixel data are views into `buf`.
  * @param {ArrayBuffer} buf
  * @returns {Frame}

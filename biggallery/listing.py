@@ -21,11 +21,14 @@ class Listing:
 
     __slots__ = ('loc_id', 'loc', 'dev', 'names', 'kinds', 'gen', 'body', 'nbytes')
 
-    def __init__(self, loc_id, loc, dev, entries, crumbs):
-        containers = sorted((e for e in entries if e[1] in vfs.CONTAINER_KINDS),
-                            key=lambda e: natural_sort_key(e[0]))
-        images = sorted((e for e in entries if e[1] == vfs.KIND_IMAGE), key=lambda e: natural_sort_key(e[0]))
-        ordered = containers + images
+    def __init__(self, loc_id, loc, dev, entries, crumbs, presorted=False):
+        if presorted:
+            ordered = [tuple(e) for e in entries]
+        else:
+            containers = sorted((e for e in entries if e[1] in vfs.CONTAINER_KINDS),
+                                key=lambda e: natural_sort_key(e[0]))
+            images = sorted((e for e in entries if e[1] == vfs.KIND_IMAGE), key=lambda e: natural_sort_key(e[0]))
+            ordered = containers + images
         self.loc_id = loc_id
         self.loc = loc
         self.dev = dev
@@ -40,6 +43,13 @@ class Listing:
 
     def __len__(self):
         return len(self.names)
+
+    def payload(self):
+        """Return what :class:`biggallery.cache.Cache` stores to rebuild this listing without rescanning.
+
+        :rtype: dict
+        """
+        return {'dev': self.dev, 'entries': [[n, k] for n, k in zip(self.names, self.kinds)]}
 
     def is_image(self, index):
         """Return whether item ``index`` is an image.
@@ -68,13 +78,15 @@ class ListingService:
     :param str root: canonical root
     :param executors: :class:`biggallery.executors.Executors`
     :param int root_dev: ``st_dev`` of the root directory
-    :param notify: ``notify(loc_id, message)`` callback for change notifications
-    :param int memory_bytes: soft cap for cached listings
+    :param notify: ``notify(loc_id, message)`` callback for change and scan-progress notifications
+    :param cache: optional :class:`biggallery.cache.Cache` persisting listings across runs
+    :param int memory_bytes: soft cap for listings kept in memory
     """
 
-    def __init__(self, root, executors, root_dev, notify, memory_bytes=LISTING_MEMORY_BYTES):
+    def __init__(self, root, executors, root_dev, notify, cache=None, memory_bytes=LISTING_MEMORY_BYTES):
         self.root = root
         self._ex = executors
+        self._store = cache
         self._root_dev = root_dev
         self._notify = notify
         self._memory_bytes = memory_bytes
@@ -119,12 +131,24 @@ class ListingService:
         :rtype: Listing
         """
         cached = self._cache.get(loc_id)
+        if cached is None and self._store is not None and loc_id not in self._scans:
+            cached = await self._load(loc_id)
         if cached is not None:
             self._cache.move_to_end(loc_id)
             if recheck:
                 self._start_scan(loc_id)
             return cached
         return await self._start_scan(loc_id)
+
+    async def _load(self, loc_id):
+        payload = await self._ex.run_cpu(self._store.get_listing, loc_id)
+        if payload is None or loc_id in self._cache:
+            return self._cache.get(loc_id)
+        loc = self._locations[loc_id]
+        listing = await self._ex.run_cpu(Listing, loc_id, loc, payload['dev'], payload['entries'], self._crumbs(loc),
+                                         True)
+        self._put(listing)
+        return listing
 
     def child(self, loc_id, gen, index):
         """Register and return the id of container ``index`` in listing ``loc_id``.
@@ -173,16 +197,23 @@ class ListingService:
     async def _scan(self, loc_id):
         loc = self._locations[loc_id]
         crumbs = self._crumbs(loc)
+        loop = asyncio.get_running_loop()
+
+        def progress(seen):
+            loop.call_soon_threadsafe(self._notify, loc_id, {'t': 'scan_progress', 'loc': loc_id, 'scanned': seen})
 
         def scan():
-            dev, _, entries = vfs.scan_dir(self.root, loc.rel)
+            dev, _, entries = vfs.scan_dir(self.root, loc.rel, progress)
             return Listing(loc_id, loc, dev, entries, crumbs)
 
         listing = await self._ex.run_io(self._dev_hint(loc), scan)
         previous = self._cache.get(loc_id)
         self._put(listing)
-        if previous is not None and previous.gen != listing.gen:
-            self._notify(loc_id, {'t': 'listing_changed', 'loc': loc_id, 'gen': listing.gen})
+        if previous is None or previous.gen != listing.gen:
+            if self._store is not None:
+                self._store.put_listing(loc_id, vfs.abs_path(self.root, loc.rel), listing.gen, listing.payload())
+            if previous is not None:
+                self._notify(loc_id, {'t': 'listing_changed', 'loc': loc_id, 'gen': listing.gen})
         return listing
 
     def _put(self, listing):

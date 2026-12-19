@@ -3,7 +3,7 @@
  * The thumbnail grid: native scrolling over a spacer, a sticky WebGL canvas plus label layer redrawn in one
  * requestAnimationFrame, wants sent to the server, and received tiles uploaded nearest-first.
  */
-import { REC_ERROR, REC_PIXELS } from '../api.js';
+import { REC_ERROR, REC_INVALIDATE, REC_PIXELS } from '../api.js';
 import { Renderer } from './gl.js';
 import { Labels } from './labels.js';
 import {
@@ -64,6 +64,7 @@ export class Grid {
   setListing(listing, size) {
     this.listing = listing;
     this.cache.reset(listing.names.length);
+    this.labels.invalidate();
     this.lastWantKey = '';
     const chosen = size(this.fitCell());
     this.cell = Math.max(2, Math.min(MAX_CELL, chosen.cell));
@@ -71,6 +72,49 @@ export class Grid {
     this.relayout(false);
     this.scroller.scrollTop = 0;
     this.schedule();
+  }
+
+  /**
+   * Switch to a new generation of the current listing, keeping every tile whose item is still there (matched
+   * by name and kind) and the item at the viewport centre in place.
+   * @param {Listing} listing
+   */
+  updateListing(listing) {
+    const old = this.listing;
+    if (!old || old.loc !== listing.loc) return;
+    const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
+    const L = this.layout, top = contentTop(L, this.scroller.scrollTop, height);
+    const anchor = top > 0 ? itemNear(L, width / 2, top + height / 2) : -1;
+    const anchorY = anchor >= 0 ? L.gap + Math.floor(anchor / L.cols) * L.pitchY + L.cell / 2 - top : 0;
+    /** @type {Map<string, number>} */ const before = new Map();
+    for (let i = 0; i < old.names.length; i++) {
+      const key = `${old.kinds[i]}${old.names[i]}`;
+      before.set(key, before.has(key) ? -1 : i);
+    }
+    const newToOld = new Int32Array(listing.names.length);
+    let newAnchor = -1;
+    for (let i = 0; i < listing.names.length; i++) {
+      const was = before.get(`${listing.kinds[i]}${listing.names[i]}`);
+      newToOld[i] = was === undefined ? -1 : was;
+      if (anchor >= 0 && was === anchor) newAnchor = i;
+    }
+    this.cache.remap(newToOld, listing.names.length);
+    this.labels.invalidate();
+    this.listing = listing;
+    this.lastWantKey = '';
+    this.relayout(false);
+    if (newAnchor >= 0) {
+      const M = this.layout;
+      this.scroller.scrollTop = scrollTopFor(M, M.gap + Math.floor(newAnchor / M.cols) * M.pitchY + M.cell / 2 - anchorY,
+        height);
+    }
+    this.schedule();
+  }
+
+  /** Forget failed tiles and ask for everything missing again (after the user asked to re-check). */
+  recheck() {
+    this.cache.clearBroken();
+    this.resendWant();
   }
 
   /** @param {number} lookahead look-ahead screens announced by the server */
@@ -222,9 +266,13 @@ export class Grid {
       if (r.sub === 0 && (r.kind === REC_PIXELS || r.kind === REC_ERROR)) {
         this.cache.enqueue({ index: r.index, tier: frame.tier, w: r.w, h: r.h,
           pixels: r.kind === REC_PIXELS ? r.data : null, frame: ref });
-      } else {
-        ref.remaining--;
+        continue;
       }
+      if (r.sub === 0 && r.kind === REC_INVALIDATE) {
+        this.cache.invalidate(r.index);
+        this.lastWantKey = '';
+      }
+      ref.remaining--;
     }
     if (ref.remaining === 0) this.channel.ack(bytes);
     this.schedule();

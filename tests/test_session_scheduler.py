@@ -14,6 +14,22 @@ LISTING = Listing('L', vfs.Location(()), 7, [(f'{i}.jpg', 'i') for i in range(40
 TILE = Record(4, 4, FMT_RAW, b'\0' * 64)
 
 
+class MemoryStore(TileStore):
+    """TileStore over an in-memory dict instead of SQLite (scheduler tests only)."""
+
+    def __init__(self):
+        class NullCache:
+            def get_tiles(self, keys):
+                return [None] * len(keys)
+
+            def get_errors(self, keys):
+                return {}
+
+            def __getattr__(self, name):
+                return lambda *a, **k: None
+        super().__init__(NullCache())
+
+
 class Listings:
     def peek(self, loc_id):
         return LISTING
@@ -40,10 +56,10 @@ def want(session, wid, tier, visible, window):
                             'missing': missing(window[1] - window[0]), 'seq': 0})
 
 
-def make_session(executors, sent):
+def make_session(executors, sent, tiles=None):
     async def send_bytes(b):
         sent.append(b)
-    return Session(Listings(), executors, send_bytes, None, 1.0, lambda: None)
+    return Session(Listings(), tiles, executors, send_bytes, None, 1.0, lambda: None)
 
 
 def test_buffered_tiles_survive_a_scroll_within_the_stream():
@@ -120,7 +136,7 @@ class OnePermitPerDevice:
 def test_dispatch_is_nearest_first_after_the_view_moves():
     async def scenario():
         pool, ex = FakePool(), OnePermitPerDevice()
-        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=1)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=1)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 200), (0, 400))
@@ -136,7 +152,7 @@ def test_dispatch_is_nearest_first_after_the_view_moves():
 def test_saturated_device_does_not_block_other_devices():
     async def scenario():
         pool, ex = FakePool(), OnePermitPerDevice(saturated={7})
-        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=2)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=2)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 8), (0, 16))
@@ -174,7 +190,7 @@ def test_cold_jpeg_gets_a_preview_tile_first():
         pool = PreviewPool()
         ex = OnePermitPerDevice()
         ex.try_acquire = lambda dev: (lambda: None)
-        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=4)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 256, (0, 1), (0, 1))
@@ -224,7 +240,7 @@ def run_cold(pool, store=None):
     async def scenario():
         ex = OnePermitPerDevice()
         ex.try_acquire = lambda dev: (lambda: None)
-        sched = Scheduler('/r', store or TileStore(1 << 20), pool, ex, pool_size=4)
+        sched = Scheduler('/r', store or MemoryStore(), pool, ex, pool_size=4)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 256, (0, 1), (0, 1))
@@ -242,7 +258,7 @@ def test_failed_or_missing_preview_still_completes_the_index():
 
 
 def test_cached_preview_is_offered_without_a_preview_job():
-    store = TileStore(1 << 20)
+    store = MemoryStore()
     store.put('/r/0.jpg', (1, 1), [Tile(64, 2, 2, b'\0' * 16, FMT_RAW, b'\0' * 16)], 'exif')
     pool = ScriptedPool(None)
     assert run_cold(pool, store) == [64, 256]
@@ -252,7 +268,7 @@ def test_cached_preview_is_offered_without_a_preview_job():
 def test_fresh_want_bypasses_a_full_queue():
     async def scenario():
         ex = OnePermitPerDevice(saturated={7})
-        sched = Scheduler('/r', TileStore(1 << 20), FakePool(), ex, pool_size=1)
+        sched = Scheduler('/r', MemoryStore(), FakePool(), ex, pool_size=1)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 8), (0, 400))

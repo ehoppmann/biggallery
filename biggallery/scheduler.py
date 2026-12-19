@@ -159,6 +159,7 @@ class Scheduler:
             if record is not None:
                 self.hits += 1
                 session.offer(stream, index, record)
+                session.note_hit(stream, index, key[0], record.validator)
                 continue
             if self._tiles.recently_failed(key[0]):
                 session.release(stream, index)
@@ -238,7 +239,8 @@ class Scheduler:
             return
         if not result.transient:
             log.info(f'cannot thumbnail {job.key[0]}: {result.message}')
-        deterministic = self._tiles.put_error(job.key[0], result.validator, result.transient, healthy)
+        deterministic = self._tiles.put_error(job.key[0], result.validator, result.transient, healthy,
+                                              result.message)
         for session, stream, index in job.waiters:
             if deterministic:
                 session.offer(stream, index, ERROR_RECORD)

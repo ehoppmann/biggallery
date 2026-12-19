@@ -20,6 +20,20 @@ def tree(tmp_path_factory):
 
 
 @pytest.fixture
+def cache(tmp_path):
+    from biggallery.cache import Cache
+    c = Cache(str(tmp_path / 'cache' / 'test.sqlite'), cap=1 << 30)
+    yield c
+    c.close()
+
+
+@pytest.fixture
+def store(cache):
+    from biggallery.tiles import TileStore
+    return TileStore(cache)
+
+
+@pytest.fixture
 def settings_for(tmp_path):
     from biggallery.config import Settings
 

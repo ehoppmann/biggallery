@@ -40,3 +40,21 @@ def test_open_folder_tile_and_go_back(page, live_server, tree):
     assert page.locator('#crumbs a').last.text_content() == 'albums'
     page.go_back()
     page.wait_for_function(f"window.__bg.state.listing.loc === '{root}'")
+
+
+def test_listing_change_remaps_without_blanking(page, live_server, tmp_path):
+    from tools.fixturelib import labelled
+    root = tmp_path / 'remap'
+    root.mkdir()
+    for n in range(1, 301):
+        labelled(n, (200, 150)).jpegsave(str(root / f'img_{n}.jpg'), Q=70)
+    page.goto(live_server(root))
+    stats = wait_painted(page)
+    gen = page.evaluate('window.__bg.state.listing.gen')
+    labelled(999, (200, 150)).jpegsave(str(root / 'a_new.jpg'), Q=70)
+    page.keyboard.press('r')
+    page.wait_for_function(f"window.__bg.state.listing.gen !== '{gen}'")
+    after = page.evaluate('window.__bg.grid.debugStats()')
+    assert after['textured'] >= after['images'] - 1 >= stats['images'] - 2
+    stats = wait_painted(page)
+    assert labels(page)[0] == 'a_new.jpg'

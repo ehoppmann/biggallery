@@ -4,31 +4,39 @@ import struct
 from biggallery import protocol
 from biggallery.session import clamp_window
 from biggallery.thumbs import FMT_RAW, Tile
-from biggallery.tiles import ERROR_RECORD, TileStore
+from biggallery.tiles import ERROR_RECORD
 from biggallery.utils import bitmap_indices, center_out_sorted
 
 
-def test_store_put_lookup_and_byte_cap():
-    store = TileStore(max_bytes=100)
+def test_store_put_lookup_and_persistence(store, cache):
     store.put('a', (1, 1), [Tile(8, 2, 2, b'x' * 16, FMT_RAW, b'x' * 16)])
-    assert store.lookup([('a', 8), ('a', 16), ('b', 8)])[0].width == 2
-    assert store.lookup([('a', 16)]) == [None]
-    for i in range(10):
-        store.put(f'k{i}', (1, 1), [Tile(8, 2, 2, b'y' * 16, FMT_RAW, b'y' * 16)])
-    assert store.stats()['bytes'] <= 100 and store.lookup([('a', 8)]) == [None]
+    cache.flush()
+    store._recent.clear()
+    rec = store.lookup([('a', 8), ('a', 16), ('b', 8)])
+    assert rec[0].width == 2 and rec[0].validator == (1, 1) and rec[1:] == [None, None]
 
 
-def test_errors_deterministic_and_transient():
-    store = TileStore(max_bytes=1000)
+def test_errors_deterministic_and_transient(store, cache):
     assert store.put_error('bad', (1, 2), transient=False)
-    assert store.lookup([('bad', 64)]) == [ERROR_RECORD]
     assert not store.put_error('flaky', (1, 2), transient=True)
+    cache.flush()
+    assert store.lookup([('bad', 64)])[0].fmt == ERROR_RECORD.fmt
     assert store.lookup([('flaky', 64)]) == [None] and store.recently_failed('flaky')
     assert not store.put_error('flaky', (1, 2), transient=True, device_healthy=False)
     assert store.put_error('flaky', (1, 2), transient=True)
-    assert store.lookup([('flaky', 64)]) == [ERROR_RECORD]
+    cache.flush()
+    assert store.lookup([('flaky', 64)])[0].fmt == ERROR_RECORD.fmt
     store.clear_errors(['flaky', 'bad'])
+    cache.flush()
     assert store.lookup([('flaky', 64), ('bad', 64)]) == [None, None]
+
+
+def test_invalidate_drops_tiles_and_errors(store, cache):
+    store.put('a', (1, 1), [Tile(8, 2, 2, b'x' * 16, FMT_RAW, b'x' * 16)])
+    store.put_error('b', (1, 1), transient=False)
+    store.invalidate(['a', 'b'])
+    cache.flush()
+    assert store.lookup([('a', 8), ('b', 8)]) == [None, None]
 
 
 def test_clamp_window_rows_and_lookahead():
