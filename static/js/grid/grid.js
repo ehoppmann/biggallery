@@ -20,6 +20,34 @@ const WANT_INTERVAL_MS = 60;
  * @typedef {import('../api.js').Frame} Frame
  */
 
+/**
+ * For each item of `listing`, the index of the same item (same name and kind) in `old`, or -1. Names that
+ * occur more than once on either side (possible when undecodable bytes were replaced) are not matched.
+ * @param {Listing} old
+ * @param {Listing} listing
+ * @returns {Int32Array}
+ */
+function matchByName(old, listing) {
+  /** @type {Map<string, number>} */ const before = new Map();
+  for (let i = 0; i < old.names.length; i++) {
+    const key = `${old.kinds[i]}${old.names[i]}`;
+    before.set(key, before.has(key) ? -1 : i);
+  }
+  /** @type {Map<string, number>} */ const seen = new Map();
+  const newToOld = new Int32Array(listing.names.length);
+  for (let i = 0; i < listing.names.length; i++) {
+    const key = `${listing.kinds[i]}${listing.names[i]}`;
+    const was = before.get(key);
+    newToOld[i] = was === undefined ? -1 : was;
+    if (seen.has(key)) {
+      newToOld[i] = -1;
+      newToOld[/** @type {number} */ (seen.get(key))] = -1;
+    }
+    seen.set(key, i);
+  }
+  return newToOld;
+}
+
 export class Grid {
   /**
    * @param {HTMLElement} root element containing .grid-scroller
@@ -82,33 +110,38 @@ export class Grid {
   updateListing(listing) {
     const old = this.listing;
     if (!old || old.loc !== listing.loc) return;
-    const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
-    const L = this.layout, top = contentTop(L, this.scroller.scrollTop, height);
-    const anchor = top > 0 ? itemNear(L, width / 2, top + height / 2) : -1;
-    const anchorY = anchor >= 0 ? L.gap + Math.floor(anchor / L.cols) * L.pitchY + L.cell / 2 - top : 0;
-    /** @type {Map<string, number>} */ const before = new Map();
-    for (let i = 0; i < old.names.length; i++) {
-      const key = `${old.kinds[i]}${old.names[i]}`;
-      before.set(key, before.has(key) ? -1 : i);
-    }
-    const newToOld = new Int32Array(listing.names.length);
-    let newAnchor = -1;
-    for (let i = 0; i < listing.names.length; i++) {
-      const was = before.get(`${listing.kinds[i]}${listing.names[i]}`);
-      newToOld[i] = was === undefined ? -1 : was;
-      if (anchor >= 0 && was === anchor) newAnchor = i;
-    }
+    const [anchor, anchorY] = this.scroller.scrollTop > 0 ? this.captureAnchor() : [-1, 0];
+    const newToOld = matchByName(old, listing);
     this.cache.remap(newToOld, listing.names.length);
     this.labels.invalidate();
     this.listing = listing;
     this.lastWantKey = '';
     this.relayout(false);
-    if (newAnchor >= 0) {
-      const M = this.layout;
-      this.scroller.scrollTop = scrollTopFor(M, M.gap + Math.floor(newAnchor / M.cols) * M.pitchY + M.cell / 2 - anchorY,
-        height);
-    }
+    if (anchor >= 0) this.restoreAnchor(newToOld.indexOf(anchor), anchorY);
     this.schedule();
+  }
+
+  /**
+   * The item at the viewport centre and its y offset from the viewport top, for keeping it in place.
+   * @returns {[number, number]}
+   */
+  captureAnchor() {
+    const L = this.layout, width = this.scroller.clientWidth, height = this.scroller.clientHeight;
+    if (!L.n) return [-1, 0];
+    const top = contentTop(L, this.scroller.scrollTop, height);
+    const item = itemNear(L, width / 2, top + height / 2);
+    return [item, L.gap + Math.floor(item / L.cols) * L.pitchY + L.cell / 2 - top];
+  }
+
+  /**
+   * Scroll so that `item` sits `y` pixels below the viewport top (no-op for -1).
+   * @param {number} item
+   * @param {number} y
+   */
+  restoreAnchor(item, y) {
+    if (item < 0) return;
+    const L = this.layout, height = this.scroller.clientHeight;
+    this.scroller.scrollTop = scrollTopFor(L, L.gap + Math.floor(item / L.cols) * L.pitchY + L.cell / 2 - y, height);
   }
 
   /** Forget failed tiles and ask for everything missing again (after the user asked to re-check). */
@@ -148,20 +181,11 @@ export class Grid {
   relayout(anchor) {
     const n = this.listing ? this.listing.names.length : 0;
     const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
-    const old = this.layout;
-    let anchorItem = -1, anchorY = 0;
-    if (anchor && old.n) {
-      const top = contentTop(old, this.scroller.scrollTop, height);
-      anchorItem = itemNear(old, width / 2, top + height / 2);
-      anchorY = old.gap + Math.floor(anchorItem / old.cols) * old.pitchY + old.cell / 2 - top;
-    }
+    const [item, y] = anchor ? this.captureAnchor() : [-1, 0];
     const cell = this.fit ? fitAllCell(n, width, height) : this.cell;
     this.layout = computeLayout(n, width, cell);
     this.spacer.style.height = `${Math.max(0, scrollHeight(this.layout, height) - height)}px`;
-    if (anchorItem >= 0) {
-      const L = this.layout, row = Math.floor(anchorItem / L.cols);
-      this.scroller.scrollTop = scrollTopFor(L, L.gap + row * L.pitchY + L.cell / 2 - anchorY, height);
-    }
+    this.restoreAnchor(item, y);
     this.schedule();
   }
 

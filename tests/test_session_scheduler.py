@@ -3,11 +3,12 @@ import base64
 
 from biggallery import vfs
 from biggallery.config import CREDIT_BYTES
-from biggallery.jobs import FMT_RAW, ThumbResult, Tile
+from biggallery.executors import DeviceDown
+from biggallery.jobs import ERR_DECODE, FMT_RAW, JobError, ThumbResult, Tile
 from biggallery.listing import Listing
 from biggallery.scheduler import Scheduler
 from biggallery.session import Session
-from biggallery.tiles import Record, TileStore
+from biggallery.tiles import ERROR_RECORD, Record, TileStore
 from conftest import decode_frame
 
 LISTING = Listing('L', vfs.Location(()), 7, [(f'{i}.jpg', 'i') for i in range(400)], [])
@@ -168,7 +169,6 @@ def test_saturated_device_does_not_block_other_devices():
 
 
 def test_error_records_count_against_the_ready_buffer():
-    from biggallery.tiles import ERROR_RECORD
     assert ERROR_RECORD.wire_size >= 14
     assert CREDIT_BYTES > 0
 
@@ -252,7 +252,6 @@ def run_cold(pool, store=None):
 
 
 def test_failed_or_missing_preview_still_completes_the_index():
-    from biggallery.jobs import ERR_DECODE, JobError
     assert run_cold(ScriptedPool(ThumbResult((1, 1), [], 'exif'))) == [256]
     assert run_cold(ScriptedPool(JobError(ERR_DECODE, 'bad'))) == [256]
 
@@ -279,4 +278,40 @@ def test_fresh_want_bypasses_a_full_queue():
         await sched._pull()
         after = {j.key[0] for j in sched._queue}
         assert '/r/396.jpg' in after - before
+    asyncio.run(scenario())
+
+
+class StatExecutors:
+    """Executors whose io calls return scripted validators (or raise DeviceDown first)."""
+
+    def __init__(self, results, down_first=False):
+        self.results = list(results)
+        self.down_first = down_first
+        self.calls = 0
+
+    async def run_io(self, dev, fn, sources):
+        self.calls += 1
+        if self.down_first and self.calls == 1:
+            raise DeviceDown('down')
+        return self.results[:len(sources)]
+
+    async def run_cpu(self, fn, *args):
+        return fn(*args)
+
+
+def test_invalidation_survives_a_tier_change():
+    async def scenario():
+        ex = StatExecutors([(9, 9)], down_first=True)
+        store = MemoryStore()
+        s = Session(Listings(), store, ex, None, None, 1.0, lambda: None)
+        assert want(s, 1, 64, (0, 8), (0, 8))
+        src = LISTING.source('/r', 3)
+        s.note_served(s.want.stream, 3, src, (1, 1), check=True)
+        assert want(s, 2, 128, (0, 8), (0, 8))
+        task = asyncio.ensure_future(s.run_validator())
+        await asyncio.sleep(2.3)
+        s.close()
+        await asyncio.wait_for(task, 3)
+        assert ex.calls == 2
+        assert [(i, rec.fmt) for i, _, rec in s._ready] == [(3, 3)]
     asyncio.run(scenario())

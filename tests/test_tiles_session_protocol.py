@@ -17,18 +17,21 @@ def test_store_put_lookup_and_persistence(store, cache):
 
 
 def test_errors_deterministic_and_transient(store, cache):
-    assert store.put_error('bad', (1, 2), transient=False)
-    assert not store.put_error('flaky', (1, 2), transient=True)
+    assert store.put_error('/d/bad', (1, 2), transient=False)
+    assert not store.put_error('/d/flaky', (1, 2), transient=True)
     cache.flush()
-    assert store.lookup([('bad', 64)])[0].fmt == ERROR_RECORD.fmt
-    assert store.lookup([('flaky', 64)]) == [None] and store.recently_failed('flaky')
-    assert not store.put_error('flaky', (1, 2), transient=True, device_healthy=False)
-    assert store.put_error('flaky', (1, 2), transient=True)
+    assert store.lookup([('/d/bad', 64)])[0].fmt == ERROR_RECORD.fmt
+    assert store.lookup([('/d/flaky', 64)]) == [None] and store.recently_failed('/d/flaky')
+    assert not store.put_error('/d/flaky', (1, 2), transient=True, device_healthy=False)
+    assert store.put_error('/d/flaky', (1, 2), transient=True)
+    store.put_error('/other/bad', (1, 2), transient=False)
     cache.flush()
-    assert store.lookup([('flaky', 64)])[0].fmt == ERROR_RECORD.fmt
-    store.clear_errors(['flaky', 'bad'])
+    assert store.lookup([('/d/flaky', 64)])[0].fmt == ERROR_RECORD.fmt
+    store.clear_errors_under('/d')
+    assert store.lookup([('/d/flaky', 64), ('/d/bad', 64)]) == [None, None]
     cache.flush()
-    assert store.lookup([('flaky', 64), ('bad', 64)]) == [None, None]
+    assert store.lookup([('/d/flaky', 64), ('/d/bad', 64)]) == [None, None]
+    assert store.lookup([('/other/bad', 64)])[0].fmt == ERROR_RECORD.fmt
 
 
 def test_invalidate_drops_tiles_and_errors(store, cache):

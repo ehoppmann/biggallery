@@ -1,11 +1,12 @@
 """The on-disk cache: one SQLite database of tiles, cached errors and listings, shared by every instance.
 
 Reads use one connection per thread. All writes go through a single writer thread per process that batches
-them into transactions; SQLite's locking (WAL plus a busy timeout) serialises writers across instances.
-Least-recently-used rows of both tiles and listings are evicted when the database grows past its cap, and the
-freed pages are returned to the filesystem (incremental auto-vacuum).
+them into transactions (a failed batch is retried with backoff); SQLite's locking (WAL plus a busy timeout)
+serialises writers across instances. Use times live in a small ``access`` table so that touching an entry never
+rewrites its data. Least-recently-used tiles and listings are evicted when the database outgrows its cap, and
+the freed pages are returned to the filesystem (incremental auto-vacuum). Keys are stored as bytes
+(UTF-8 with surrogate escapes), so file names that are not valid UTF-8 work too.
 """
-import contextlib
 import json
 import logging
 import os
@@ -16,32 +17,47 @@ import time
 
 log = logging.getLogger(__name__)
 
+SCHEMA_VERSION = 2
 PAGE_SIZE = 16384
+KIND_TILES = 0
+KIND_LISTING = 1
 _ATIME_GRANULARITY_S = 3600
 _EVICT_CHECK_S = 5.0
 _EVICT_TO = 0.9
 _EVICT_BATCH = 2000
 _BATCH_WINDOW_S = 0.05
 _BATCH_MAX = 1000
+_RETRIES = 5
 
 _SCHEMA = '''
-CREATE TABLE IF NOT EXISTS tiles (
-    key TEXT NOT NULL, tier INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
-    fmt INTEGER NOT NULL, origin TEXT NOT NULL, validator TEXT, atime INTEGER NOT NULL, data BLOB NOT NULL,
-    PRIMARY KEY (key, tier));
-CREATE INDEX IF NOT EXISTS tiles_atime ON tiles (atime);
-CREATE TABLE IF NOT EXISTS errors (key TEXT PRIMARY KEY, validator TEXT, message TEXT, atime INTEGER NOT NULL);
-CREATE TABLE IF NOT EXISTS listings (
-    loc_id TEXT PRIMARY KEY, abs_path TEXT NOT NULL, gen TEXT NOT NULL, atime INTEGER NOT NULL, data BLOB NOT NULL);
-CREATE INDEX IF NOT EXISTS listings_atime ON listings (atime);
+CREATE TABLE tiles (
+    key BLOB NOT NULL, tier INTEGER NOT NULL, width INTEGER NOT NULL, height INTEGER NOT NULL,
+    fmt INTEGER NOT NULL, origin TEXT NOT NULL, validator TEXT, data BLOB NOT NULL, PRIMARY KEY (key, tier));
+CREATE TABLE errors (key BLOB PRIMARY KEY, validator TEXT, message TEXT);
+CREATE TABLE listings (loc_id TEXT PRIMARY KEY, data BLOB NOT NULL);
+CREATE TABLE access (kind INTEGER NOT NULL, key BLOB NOT NULL, atime INTEGER NOT NULL,
+    PRIMARY KEY (kind, key)) WITHOUT ROWID;
+CREATE INDEX access_atime ON access (atime);
 '''
 
 _UPSERT_TILE = '''
-INSERT INTO tiles (key, tier, width, height, fmt, origin, validator, atime, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+INSERT INTO tiles (key, tier, width, height, fmt, origin, validator, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 ON CONFLICT (key, tier) DO UPDATE SET width = excluded.width, height = excluded.height, fmt = excluded.fmt,
-    origin = excluded.origin, validator = excluded.validator, atime = excluded.atime, data = excluded.data
+    origin = excluded.origin, validator = excluded.validator, data = excluded.data
 WHERE NOT (excluded.origin = 'exif' AND tiles.origin = 'full')
 '''
+_TOUCH = '''
+INSERT INTO access (kind, key, atime) VALUES (?, ?, ?)
+ON CONFLICT (kind, key) DO UPDATE SET atime = excluded.atime WHERE access.atime < ?
+'''
+
+
+def _key(text):
+    return text.encode('utf-8', 'surrogateescape')
+
+
+def _unkey(blob):
+    return blob.decode('utf-8', 'surrogateescape')
 
 
 def encode_validator(validator):
@@ -76,22 +92,34 @@ class Cache:
         self._evict_every = evict_every
         self._local = threading.local()
         self._queue = queue.Queue()
-        self._closed = False
         self.evictions = 0
+        self.failed_batches = 0
         os.makedirs(os.path.dirname(path), exist_ok=True)
-        conn = self._connect()
-        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'tiles'").fetchone():
-            conn.execute(f'PRAGMA page_size = {PAGE_SIZE}')
-            conn.execute('PRAGMA auto_vacuum = INCREMENTAL')
-        conn.execute('PRAGMA journal_mode = WAL')
-        conn.executescript(_SCHEMA)
-        conn.close()
+        self._create()
         self._writer = threading.Thread(target=self._write_loop, name='bg-cache-writer', daemon=True)
         self._writer.start()
 
+    def _create(self):
+        conn = self._connect()
+        try:
+            conn.execute('BEGIN IMMEDIATE')
+            current = conn.execute('PRAGMA user_version').fetchone()[0] == SCHEMA_VERSION
+            conn.execute('COMMIT')
+            if not current:
+                conn.execute('PRAGMA journal_mode = DELETE')
+                for (name,) in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'").fetchall():
+                    conn.execute(f'DROP TABLE IF EXISTS "{name}"')
+                conn.execute(f'PRAGMA page_size = {PAGE_SIZE}')
+                conn.execute('PRAGMA auto_vacuum = INCREMENTAL')
+                conn.execute('VACUUM')
+                conn.executescript(_SCHEMA)
+                conn.execute(f'PRAGMA user_version = {SCHEMA_VERSION}')
+            conn.execute('PRAGMA journal_mode = WAL')
+        finally:
+            conn.close()
+
     def _connect(self):
         conn = sqlite3.connect(self.path, timeout=30, isolation_level=None, check_same_thread=False)
-        conn.execute('PRAGMA busy_timeout = 30000')
         conn.execute('PRAGMA synchronous = NORMAL')
         conn.execute('PRAGMA mmap_size = 268435456')
         conn.execute('PRAGMA journal_size_limit = 67108864')
@@ -112,19 +140,16 @@ class Cache:
         :return: per key, ``(width, height, fmt, origin, validator, data)`` or None
         :rtype: list
         """
-        if not keys:
-            return []
         conn = self._reader()
         found = {}
         for start in range(0, len(keys), 400):
-            chunk = keys[start:start + 400]
+            chunk = [(_key(k), tier) for k, tier in keys[start:start + 400]]
             marks = ','.join(['(?, ?)'] * len(chunk))
-            params = [v for key in chunk for v in key]
             sql = (f'SELECT key, tier, width, height, fmt, origin, validator, data FROM tiles '
                    f'WHERE (key, tier) IN (VALUES {marks})')
-            for row in conn.execute(sql, params):
+            for row in conn.execute(sql, [v for pair in chunk for v in pair]):
                 found[(row[0], row[1])] = (row[2], row[3], row[4], row[5], decode_validator(row[6]), row[7])
-        return [found.get(tuple(key)) for key in keys]
+        return [found.get((_key(k), tier)) for k, tier in keys]
 
     def get_errors(self, keys):
         """Fetch cached deterministic errors.
@@ -133,39 +158,32 @@ class Cache:
         :return: ``{key: validator}`` for keys with a cached error
         :rtype: dict
         """
-        if not keys:
-            return {}
         conn = self._reader()
         out = {}
-        unique = list(dict.fromkeys(keys))
+        unique = list(dict.fromkeys(_key(k) for k in keys))
         for start in range(0, len(unique), 900):
             chunk = unique[start:start + 900]
             sql = f'SELECT key, validator FROM errors WHERE key IN ({",".join("?" * len(chunk))})'
             for key, validator in conn.execute(sql, chunk):
-                out[key] = decode_validator(validator)
+                out[_unkey(key)] = decode_validator(validator)
         return out
 
     def get_listing(self, loc_id):
         """Fetch a stored listing.
 
         :param str loc_id: location id
-        :return: the decoded payload stored with :meth:`put_listing`, or None
+        :return: the payload stored with :meth:`put_listing`, or None
         :rtype: dict | None
         """
         row = self._reader().execute('SELECT data FROM listings WHERE loc_id = ?', (loc_id,)).fetchone()
-        if row is None:
-            return None
-        self._queue.put(('touch_listing', loc_id))
-        return json.loads(row[0])
+        return None if row is None else json.loads(row[0])
 
     def size(self):
         """Return the bytes used by live pages of the database.
 
         :rtype: int
         """
-        conn = self._reader()
-        pages = conn.execute('PRAGMA page_count').fetchone()[0] - conn.execute('PRAGMA freelist_count').fetchone()[0]
-        return pages * conn.execute('PRAGMA page_size').fetchone()[0]
+        return self._used(self._reader())
 
     # --- writes (queued for the writer thread) --------------------------------------------------------
 
@@ -192,47 +210,61 @@ class Cache:
         """Forget every tile and error of ``keys`` (their sources changed).
 
         :param list[str] keys: source keys
-        :param on_done: called (on the writer thread) once the deletion is committed
+        :param on_done: called on the writer thread once the batch holding the deletion has finished
         """
         self._queue.put(('delete', list(keys), on_done))
 
-    def clear_errors(self, keys):
-        """Forget cached errors of ``keys``.
+    def clear_errors_under(self, prefix, on_done=None):
+        """Forget cached errors of every source below the path ``prefix``.
 
-        :param list[str] keys: source keys
+        :param str prefix: absolute directory (or archive) path
+        :param on_done: called on the writer thread once the batch has finished
         """
-        self._queue.put(('clear_errors', list(keys)))
+        self._queue.put(('clear_errors_under', prefix, on_done))
 
     def touch(self, keys):
-        """Mark tiles as used now (for LRU eviction); cheap, coalesced to hourly updates.
+        """Mark tile keys as used now (for LRU eviction); coalesced to at most one write per key per hour.
 
         :param list[str] keys: source keys
         """
-        self._queue.put(('touch', list(keys)))
+        self._queue.put(('touch', KIND_TILES, list(keys)))
 
-    def put_listing(self, loc_id, abs_path, gen, payload):
+    def touch_listing(self, loc_id):
+        """Mark a listing as used now (coalesced like :meth:`touch`).
+
+        :param str loc_id: location id
+        """
+        self._queue.put(('touch', KIND_LISTING, [loc_id]))
+
+    def put_listing(self, loc_id, payload):
         """Store a listing payload.
 
         :param str loc_id: location id
-        :param str abs_path: absolute path (for diagnostics)
-        :param str gen: listing generation
         :param dict payload: JSON-serialisable data (lone surrogates survive via ASCII escapes)
         """
-        self._queue.put(('listing', loc_id, abs_path, gen, json.dumps(payload).encode()))
+        self._queue.put(('listing', loc_id, json.dumps(payload).encode()))
 
-    def flush(self, timeout=10.0):
-        """Wait until every queued write is committed (tests and shutdown).
+    def delete_listing(self, loc_id):
+        """Forget a stored listing (its folder is gone).
+
+        :param str loc_id: location id
+        """
+        self._queue.put(('delete_listing', loc_id))
+
+    def flush(self, timeout=30.0):
+        """Wait until every write queued so far has been committed.
 
         :param float timeout: seconds to wait
+        :return: True if the writes were committed, False on failure or timeout
+        :rtype: bool
         """
-        done = threading.Event()
-        self._queue.put(('flush', done))
-        done.wait(timeout)
+        done, result = threading.Event(), []
+        self._queue.put(('flush', done, result))
+        return done.wait(timeout) and all(result)
 
     def close(self):
         """Commit pending writes and stop the writer."""
         self.flush()
-        self._closed = True
         self._queue.put(('stop',))
         self._writer.join(10)
 
@@ -248,72 +280,93 @@ class Cache:
             except queue.Empty:
                 ops = []
             deadline = time.monotonic() + _BATCH_WINDOW_S
-            while ops and len(ops) < _BATCH_MAX:
+            while ops and len(ops) < _BATCH_MAX and ops[-1][0] != 'stop':
                 try:
                     ops.append(self._queue.get(timeout=max(0.0, deadline - time.monotonic())))
                 except queue.Empty:
                     break
-            flushes = [op[1] for op in ops if op[0] == 'flush']
-            stop = any(op[0] == 'stop' for op in ops)
-            try:
-                self._apply(conn, [op for op in ops if op[0] not in ('flush', 'stop')], touched)
-                if time.monotonic() - last_evict >= self._evict_every:
-                    last_evict = time.monotonic()
+            work = [op for op in ops if op[0] not in ('flush', 'stop')]
+            ok = self._apply_with_retry(conn, work, touched)
+            for op in work:
+                if op[0] in ('delete', 'clear_errors_under') and op[2] is not None:
+                    op[2]()
+            for op in ops:
+                if op[0] == 'flush':
+                    op[2].append(ok)
+                    op[1].set()
+            if time.monotonic() - last_evict >= self._evict_every:
+                last_evict = time.monotonic()
+                try:
                     self._evict(conn)
-            except sqlite3.Error:
-                log.exception('cache write failed')
-            for done in flushes:
-                done.set()
-            if stop:
+                except Exception:  # noqa: BLE001 - eviction is retried at the next check
+                    log.exception('cache eviction failed')
+            if any(op[0] == 'stop' for op in ops):
                 conn.close()
                 return
+
+    def _apply_with_retry(self, conn, ops, touched):
+        for attempt in range(_RETRIES):
+            try:
+                self._apply(conn, ops, touched)
+                return True
+            except Exception:  # noqa: BLE001 - keep the writer alive; the batch is retried, then dropped
+                log.exception(f'cache write failed (attempt {attempt + 1} of {_RETRIES})')
+                time.sleep(min(5.0, 0.2 * 2 ** attempt))
+        self.failed_batches += 1
+        return False
 
     def _apply(self, conn, ops, touched):
         if not ops:
             return
         now = int(time.time())
-        callbacks = []
         conn.execute('BEGIN IMMEDIATE')
         try:
             for op in ops:
-                kind = op[0]
-                if kind == 'tiles':
-                    _, key, validator, tiles, origin = op
-                    conn.executemany(_UPSERT_TILE, [(key, tier, w, h, fmt, origin, validator, now, data)
-                                                    for tier, w, h, fmt, data in tiles])
-                    if origin == 'full':
-                        conn.execute('DELETE FROM errors WHERE key = ?', (key,))
-                elif kind == 'error':
-                    _, key, validator, message = op
-                    conn.execute('INSERT OR REPLACE INTO errors VALUES (?, ?, ?, ?)', (key, validator, message, now))
-                elif kind == 'delete':
-                    conn.executemany('DELETE FROM tiles WHERE key = ?', [(k,) for k in op[1]])
-                    conn.executemany('DELETE FROM errors WHERE key = ?', [(k,) for k in op[1]])
-                    if op[2] is not None:
-                        callbacks.append(op[2])
-                elif kind == 'clear_errors':
-                    conn.executemany('DELETE FROM errors WHERE key = ?', [(k,) for k in op[1]])
-                elif kind == 'touch':
-                    stale = [k for k in op[1] if now - touched.get(k, 0) > _ATIME_GRANULARITY_S]
-                    for k in stale:
-                        touched[k] = now
-                    conn.executemany('UPDATE tiles SET atime = ? WHERE key = ? AND atime < ?',
-                                     [(now, k, now - _ATIME_GRANULARITY_S) for k in stale])
-                elif kind == 'touch_listing':
-                    conn.execute('UPDATE listings SET atime = ? WHERE loc_id = ?', (now, op[1]))
-                elif kind == 'listing':
-                    _, loc_id, abs_path, gen, data = op
-                    conn.execute('INSERT OR REPLACE INTO listings VALUES (?, ?, ?, ?, ?)',
-                                 (loc_id, abs_path, gen, now, data))
+                self._apply_one(conn, op, now, touched)
             conn.execute('COMMIT')
         except BaseException:
-            with contextlib.suppress(sqlite3.Error):
+            if conn.in_transaction:
                 conn.execute('ROLLBACK')
             raise
-        for callback in callbacks:
-            callback()
         if len(touched) > 500_000:
             touched.clear()
+
+    def _apply_one(self, conn, op, now, touched):
+        kind = op[0]
+        if kind == 'tiles':
+            _, key, validator, tiles, origin = op
+            k = _key(key)
+            conn.executemany(_UPSERT_TILE, [(k, tier, w, h, fmt, origin, validator, data)
+                                            for tier, w, h, fmt, data in tiles])
+            conn.execute(_TOUCH, (KIND_TILES, k, now, now))
+            if origin == 'full':
+                conn.execute('DELETE FROM errors WHERE key = ?', (k,))
+        elif kind == 'error':
+            _, key, validator, message = op
+            k = _key(key)
+            conn.execute('INSERT OR REPLACE INTO errors VALUES (?, ?, ?)', (k, validator, message))
+            conn.execute(_TOUCH, (KIND_TILES, k, now, now))
+        elif kind == 'delete':
+            rows = [(_key(k),) for k in op[1]]
+            conn.executemany('DELETE FROM tiles WHERE key = ?', rows)
+            conn.executemany('DELETE FROM errors WHERE key = ?', rows)
+            conn.executemany(f'DELETE FROM access WHERE kind = {KIND_TILES} AND key = ?', rows)
+        elif kind == 'clear_errors_under':
+            base = _key(op[1].rstrip('/'))
+            conn.execute('DELETE FROM errors WHERE key >= ? AND key < ?', (base + b'/', base + b'0'))
+        elif kind == 'touch':
+            _, what, keys = op
+            stale = [k for k in keys if now - touched.get((what, k), 0) > _ATIME_GRANULARITY_S]
+            for k in stale:
+                touched[(what, k)] = now
+            conn.executemany(_TOUCH, [(what, _key(k), now, now - _ATIME_GRANULARITY_S) for k in stale])
+        elif kind == 'listing':
+            _, loc_id, data = op
+            conn.execute('INSERT OR REPLACE INTO listings VALUES (?, ?)', (loc_id, data))
+            conn.execute(_TOUCH, (KIND_LISTING, _key(loc_id), now, now))
+        elif kind == 'delete_listing':
+            conn.execute('DELETE FROM listings WHERE loc_id = ?', (op[1],))
+            conn.execute(f'DELETE FROM access WHERE kind = {KIND_LISTING} AND key = ?', (_key(op[1]),))
 
     @staticmethod
     def _used(conn):
@@ -327,27 +380,34 @@ class Cache:
         target = self.cap * _EVICT_TO
         conn.execute('BEGIN IMMEDIATE')
         try:
-            # Row sizes only estimate their page footprint, so each step deletes half of the estimated shortfall
-            # and re-measures the real usage (freed pages join the freelist inside the transaction).
+            # Entry sizes only estimate their page footprint, so each step deletes about half of the
+            # estimated shortfall, oldest first, and re-measures the real usage (freed pages join the freelist
+            # inside the transaction).
             while (used := self._used(conn)) > target:
-                tile_rows = conn.execute('SELECT rowid, atime, length(data) + 120 FROM tiles ORDER BY atime, rowid '
-                                         'LIMIT ?', (_EVICT_BATCH,)).fetchall()
-                listing = conn.execute('SELECT rowid, atime FROM listings ORDER BY atime, rowid LIMIT 1').fetchone()
-                if listing and (not tile_rows or listing[1] <= tile_rows[0][1]):
-                    conn.execute('DELETE FROM listings WHERE rowid = ?', (listing[0],))
-                    continue
-                if not tile_rows:
-                    break
                 victims, freed = [], 0
-                for rowid, _, size in tile_rows:
-                    victims.append((rowid,))
+                oldest = conn.execute('SELECT kind, key FROM access ORDER BY atime LIMIT ?', (_EVICT_BATCH,))
+                for kind, key in oldest.fetchall():
+                    if kind == KIND_TILES:
+                        size = conn.execute('SELECT coalesce(sum(length(data)), 0) + 200 FROM tiles WHERE key = ?',
+                                            (key,)).fetchone()[0]
+                    else:
+                        size = conn.execute('SELECT coalesce(length(data), 0) + 200 FROM listings WHERE loc_id = ?',
+                                            (_unkey(key),)).fetchone()[0]
+                    victims.append((kind, key))
                     freed += size
                     if freed >= (used - target) / 2:
                         break
-                conn.executemany('DELETE FROM tiles WHERE rowid = ?', victims)
+                if not victims:
+                    break
+                tiles = [(k,) for kind, k in victims if kind == KIND_TILES]
+                listings = [(_unkey(k),) for kind, k in victims if kind == KIND_LISTING]
+                conn.executemany('DELETE FROM tiles WHERE key = ?', tiles)
+                conn.executemany('DELETE FROM errors WHERE key = ?', tiles)
+                conn.executemany('DELETE FROM listings WHERE loc_id = ?', listings)
+                conn.executemany('DELETE FROM access WHERE kind = ? AND key = ?', victims)
             conn.execute('COMMIT')
         except BaseException:
-            with contextlib.suppress(sqlite3.Error):
+            if conn.in_transaction:
                 conn.execute('ROLLBACK')
             raise
         conn.execute('PRAGMA incremental_vacuum').fetchall()

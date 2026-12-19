@@ -192,16 +192,16 @@ def scan_dir(root, rel, progress=None):
         os.close(fd)
 
 
-def stat_validators(paths):
-    """Return ``(size, mtime_ns)`` for each path without following a final symlink, or None if it is gone.
+def validators(sources):
+    """Return each source's current validator (``(size, mtime_ns)`` for files), or None if it is gone.
 
-    :param list[str] paths: absolute paths
+    :param list sources: source descriptors
     :rtype: list
     """
     out = []
-    for path in paths:
+    for src in sources:
         try:
-            st = os.stat(path, follow_symlinks=False)
+            st = os.stat(abs_path(src.root, src.rel), follow_symlinks=False)
             out.append((st.st_size, st.st_mtime_ns))
         except OSError:
             out.append(None)

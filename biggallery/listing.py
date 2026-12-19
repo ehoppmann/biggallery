@@ -5,6 +5,7 @@ import json
 
 from biggallery import vfs
 from biggallery.config import LISTING_MEMORY_BYTES
+from biggallery.executors import DeviceDown
 from biggallery.utils import content_hash, natural_sort_key
 
 
@@ -135,6 +136,8 @@ class ListingService:
             cached = await self._load(loc_id)
         if cached is not None:
             self._cache.move_to_end(loc_id)
+            if self._store is not None:
+                self._store.touch_listing(loc_id)
             if recheck:
                 self._start_scan(loc_id)
             return cached
@@ -177,8 +180,21 @@ class ListingService:
         if task is None:
             task = asyncio.ensure_future(self._scan(loc_id))
             self._scans[loc_id] = task
-            task.add_done_callback(lambda _: self._scans.pop(loc_id, None))
+            task.add_done_callback(lambda t: self._scan_done(loc_id, t))
         return task
+
+    def _scan_done(self, loc_id, task):
+        self._scans.pop(loc_id, None)
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if isinstance(exc, OSError) and not isinstance(exc, DeviceDown):
+            gone = self._cache.pop(loc_id, None)
+            if gone is not None:
+                self._cached_bytes -= gone.nbytes
+                self._notify(loc_id, {'t': 'listing_gone', 'loc': loc_id})
+            if self._store is not None:
+                self._store.delete_listing(loc_id)
 
     def _crumbs(self, loc):
         crumbs = [[vfs.display_name(self.root.rstrip('/').rsplit('/', 1)[-1] or '/'), self.root_id]]
@@ -211,7 +227,7 @@ class ListingService:
         self._put(listing)
         if previous is None or previous.gen != listing.gen:
             if self._store is not None:
-                self._store.put_listing(loc_id, vfs.abs_path(self.root, loc.rel), listing.gen, listing.payload())
+                self._store.put_listing(loc_id, listing.payload())
             if previous is not None:
                 self._notify(loc_id, {'t': 'listing_changed', 'loc': loc_id, 'gen': listing.gen})
         return listing

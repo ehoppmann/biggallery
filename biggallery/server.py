@@ -202,8 +202,7 @@ async def api_recheck(request):
     listing = c.listings.peek(loc_id)
     if listing is None or listing.gen != request.query_params.get('gen'):
         return Response(status_code=409)
-    keys = [vfs.source_key(listing.source(c.settings.root, i)) for i in range(len(listing)) if listing.is_image(i)]
-    c.tiles.clear_errors(keys)
+    c.tiles.clear_errors_under(vfs.abs_path(c.settings.root, listing.loc.rel))
     for session in c.scheduler.sessions:
         if session.viewing == loc_id:
             session.reset_validation()
@@ -214,7 +213,8 @@ async def api_recheck(request):
 async def api_stats(request):
     """Return counters used by tests and the perf suite."""
     c = _components(request)
-    return JSONResponse({'pool': c.pool.stats(), 'tiles': c.tiles.stats(), 'scheduler': c.scheduler.stats(),
+    tiles = await c.executors.run_cpu(c.tiles.stats)
+    return JSONResponse({'pool': c.pool.stats(), 'tiles': tiles, 'scheduler': c.scheduler.stats(),
                          'devices': c.executors.stats(), 'loop_lag': c.lag.stats()})
 
 

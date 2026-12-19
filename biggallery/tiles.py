@@ -79,6 +79,7 @@ class TileStore:
         self._recent_cap = recent_bytes
         self._transient = {}
         self._tombstones = collections.Counter()
+        self._cleared = collections.Counter()
         self._lock = threading.Lock()
 
     def lookup(self, keys):
@@ -103,6 +104,10 @@ class TileStore:
                 missing = [i for i in missing if keys[i][0] not in self._tombstones]
             rows = self._cache.get_tiles([keys[i] for i in missing])
             errors = self._cache.get_errors([keys[i][0] for i, row in zip(missing, rows) if row is None])
+            with self._lock:
+                cleared = tuple(self._cleared)
+            if cleared:
+                errors = {k: v for k, v in errors.items() if not k.startswith(cleared)}
             for i, row in zip(missing, rows):
                 if row is not None:
                     w, h, fmt, origin, validator, data = row
@@ -196,21 +201,31 @@ class TileStore:
                 self._tombstones += collections.Counter()
         self._cache.delete(keys, committed)
 
-    def clear_errors(self, source_keys):
-        """Forget cached errors for ``source_keys`` (the user asked to re-check).
+    def clear_errors_under(self, prefix):
+        """Forget cached errors of every source below ``prefix`` (the user asked to re-check a folder).
 
-        :param list[str] source_keys: source keys
+        Errors stay hidden from lookups until the deletion is committed.
+
+        :param str prefix: absolute directory (or archive) path
         """
+        base = prefix.rstrip('/') + '/'
         with self._lock:
-            for key in source_keys:
-                self._transient.pop(key, None)
-        self._cache.clear_errors(source_keys)
+            for key in [k for k in self._transient if k.startswith(base)]:
+                del self._transient[key]
+            self._cleared[base] += 1
+
+        def committed():
+            with self._lock:
+                self._cleared[base] -= 1
+                self._cleared += collections.Counter()
+        self._cache.clear_errors_under(prefix, committed)
 
     def stats(self):
-        """Return counters for ``/api/stats``.
+        """Return counters for ``/api/stats`` (reads the database: call it off the event loop).
 
         :rtype: dict
         """
         with self._lock:
             recent = len(self._recent)
-        return {'recent_tiles': recent, 'db_bytes': self._cache.size(), 'evictions': self._cache.evictions}
+        return {'recent_tiles': recent, 'db_bytes': self._cache.size(), 'evictions': self._cache.evictions,
+                'failed_batches': self._cache.failed_batches}

@@ -87,6 +87,7 @@ class Session:
         self._sent_seq = {}
         self._ready = collections.deque()
         self._ready_bytes = 0
+        self._known = {}
         self._to_validate = collections.deque()
         self._validated = set()
         self._validate_event = asyncio.Event()
@@ -114,11 +115,13 @@ class Session:
         lo, hi = clamp_window(len(listing), cols, visible, self._lookahead)
         window = (max(lo, win[0]), min(hi, win[1]))
         stream = (loc_id, gen, tier)
+        if self.want is None or self.want.stream[:2] != stream[:2]:
+            self._known = {}
+            self._validated = set()
+            self._to_validate.clear()
         if self.want is None or self.want.stream != stream:
             self._queued = set()
             self._sent_seq = {}
-            self._validated = set()
-            self._to_validate.clear()
             self._drop_ready(lambda index: True)
         else:
             self._queued = {i for i in self._queued if window[0] <= i < window[1]}
@@ -203,45 +206,56 @@ class Session:
         self._event.set()
         return True
 
-    def note_hit(self, stream, index, key, validator):
-        """Schedule a check that the file behind a cached tile has not changed since it was stored.
+    def note_served(self, stream, index, source, validator, check):
+        """Remember the validator of a tile served for ``index`` and optionally schedule checking it.
 
-        Each index is checked once per stream; a mismatch drops the stored tiles and tells the client to drop
-        its copy (it will then ask again).
+        Tiles served from the cache are checked once per folder generation; a mismatch drops the stored tiles
+        and tells the client to drop every tier it holds (it will then ask again). Re-check (``r``) checks
+        every remembered tile again.
 
         :param tuple stream: stream the tile was served for
         :param int index: item index
-        :param str key: source key
-        :param tuple validator: validator stored with the tile
+        :param source: the item's source descriptor
+        :param tuple validator: validator stored with (or produced alongside) the tile
+        :param bool check: whether to check it now (cache hits) or only remember it (fresh results)
         """
         want = self.want
-        if validator is None or want is None or want.stream != stream or index in self._validated:
+        if validator is None or want is None or want.stream[:2] != stream[:2]:
             return
-        self._validated.add(index)
-        self._to_validate.append((index, key, validator))
-        self._validate_event.set()
+        self._known[index] = (source, validator)
+        if check and index not in self._validated:
+            self._validated.add(index)
+            self._to_validate.append(index)
+            self._validate_event.set()
 
     def reset_validation(self):
-        """Check every cached tile again as it is next served (the user asked to re-check)."""
-        self._validated = set()
+        """Check every tile served in this folder generation again (the user asked to re-check)."""
+        self._validated = set(self._known)
+        self._to_validate.extend(self._known)
+        self._validate_event.set()
 
     async def run_validator(self):
-        """Check served cache hits against their files, in batches, until the session closes."""
+        """Check served tiles against their files, in batches, until the session closes."""
         while not self.closed:
             await self._validate_event.wait()
             self._validate_event.clear()
             while self._to_validate and not self.closed:
                 want = self.want
                 batch = [self._to_validate.popleft() for _ in range(min(VALIDATE_BATCH, len(self._to_validate)))]
-                try:
-                    now = await self._ex.run_io(want.listing.dev, vfs.stat_validators, [k for _, k, _ in batch])
-                except DeviceDown:
+                entries = [(i, self._known[i]) for i in batch if i in self._known]
+                if not entries:
                     continue
-                changed = [(index, key) for (index, key, old), new in zip(batch, now) if new != old]
+                try:
+                    now = await self._ex.run_io(want.listing.dev, vfs.validators, [src for _, (src, _) in entries])
+                except DeviceDown:
+                    self._to_validate.extendleft(reversed(batch))
+                    await asyncio.sleep(2)
+                    continue
+                changed = [(i, src) for (i, (src, old)), new in zip(entries, now) if new != old]
                 if not changed:
                     continue
-                self._tiles.invalidate([key for _, key in changed])
-                if self.want is not None and self.want.stream == want.stream:
+                self._tiles.invalidate([vfs.source_key(src) for _, src in changed])
+                if self.want is not None and self.want.stream[:2] == want.stream[:2]:
                     for index, _ in changed:
                         self._invalidate(index)
 
@@ -250,10 +264,10 @@ class Session:
         self._sent_seq.pop(index, None)
         self._queued.discard(index)
         self._validated.discard(index)
-        if self.wants(self.want.stream, index):
-            self._ready.append((index, self.want.stream[2], INVALIDATE_RECORD))
-            self._ready_bytes += INVALIDATE_RECORD.wire_size
-            self._event.set()
+        self._known.pop(index, None)
+        self._ready.append((index, self.want.stream[2], INVALIDATE_RECORD))
+        self._ready_bytes += INVALIDATE_RECORD.wire_size
+        self._event.set()
         self._on_room()
 
     def release(self, stream, index):
@@ -329,7 +343,7 @@ class Session:
         batch, size, tier = [], protocol.HEADER.size, None
         while self._ready and len(batch) < _MAX_RECORDS:
             index, rec_tier, record = self._ready[0]
-            if not want.window[0] <= index < want.window[1]:
+            if record.fmt != FMT_INVALIDATE and not want.window[0] <= index < want.window[1]:
                 self._ready.popleft()
                 self._ready_bytes -= record.wire_size
                 queued.discard(index)

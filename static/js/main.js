@@ -24,8 +24,11 @@ const channel = new Channel({
       grid.setLookahead(msg.lookahead_screens);
     } else if (msg.t === 'listing_changed' && state.listing && msg.loc === state.listing.loc) {
       refresh();
-    } else if (msg.t === 'scan_progress' && (!state.listing || msg.loc === state.listing.loc || state.loading)) {
+    } else if (msg.t === 'scan_progress' && state.loading) {
       setStatus(`Scanning… ${msg.scanned.toLocaleString()} entries`);
+    } else if (msg.t === 'listing_gone' && state.listing && msg.loc === state.listing.loc) {
+      const crumbs = state.listing.crumbs;
+      navigate(crumbs.length > 1 ? crumbs[crumbs.length - 2][1] : 'root');
     }
   },
   onFrame: (frame, bytes) => grid.receive(frame, bytes),
@@ -137,9 +140,8 @@ function applySlider() {
 slider.addEventListener('input', applySlider);
 window.addEventListener('keydown', (ev) => {
   if (ev.target instanceof HTMLInputElement || ev.metaKey || ev.ctrlKey || ev.altKey) return;
-  if (ev.key === 'r' && state.listing) {
-    grid.recheck();
-    recheck(state.listing.loc, state.listing.gen).catch(() => {});
+  if (ev.key === 'r' && !ev.repeat && state.listing) {
+    recheck(state.listing.loc, state.listing.gen).then(() => grid.recheck(), () => {});
   }
 });
 window.addEventListener('popstate', (ev) => {

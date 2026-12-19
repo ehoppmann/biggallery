@@ -1,13 +1,19 @@
 import asyncio
 import json
 import os
+import shutil
 import threading
+import time
+import unicodedata
 
+import pyvips
+
+import biggallery.cache as cache_mod
 from biggallery import vfs
 from biggallery.cache import Cache
 from biggallery.executors import Executors
 from biggallery.jobs import FMT_RAW, Tile
-from biggallery.listing import ListingService
+from biggallery.listing import Listing, ListingService
 from biggallery.tiles import TileStore
 from conftest import ORIGIN, TEST_PORT, decode_frame
 
@@ -19,17 +25,18 @@ def test_eviction_keeps_the_database_under_its_cap(tmp_path):
     cache = Cache(str(tmp_path / 'c.sqlite'), cap, evict_every=0)
     store = TileStore(cache, recent_bytes=0)
     blob = os.urandom(64 * 1024)
-    for i in range(200):
-        store.put(f'/img/{i}.jpg', (1, i), [Tile(256, 128, 128, blob, FMT_RAW, blob)])
-    cache.flush()
-    cache.flush()
+    for wave, count in (('old', 100), ('new', 20)):
+        for i in range(count):
+            store.put(f'/{wave}/{i}.jpg', (1, i), [Tile(256, 128, 128, blob, FMT_RAW, blob)])
+        assert cache.flush()
+        time.sleep(1.1)
+    assert cache.flush()
     assert cache.evictions >= 1 and cache.size() <= cap
     cache.close()
-    with_wal = sum(os.path.getsize(tmp_path / n) for n in os.listdir(tmp_path) if n.startswith('c.sqlite'))
-    assert os.path.getsize(tmp_path / 'c.sqlite') <= 2 * cap, with_wal
-    newest = TileStore(Cache(str(tmp_path / 'c.sqlite'), cap), recent_bytes=0)
-    assert newest.lookup([('/img/199.jpg', 256)])[0] is not None
-    assert newest.lookup([('/img/0.jpg', 256)])[0] is None
+    assert os.path.getsize(tmp_path / 'c.sqlite') <= 1.2 * cap
+    again = TileStore(Cache(str(tmp_path / 'c.sqlite'), cap), recent_bytes=0)
+    assert all(again.lookup([(f'/new/{i}.jpg', 256) for i in range(20)]))
+    assert again.lookup([('/old/0.jpg', 256)])[0] is None
 
 
 def test_two_instances_share_one_cache(tmp_path):
@@ -52,7 +59,6 @@ def test_two_instances_share_one_cache(tmp_path):
 
 
 def test_listings_persist_across_restarts(tmp_path):
-    import unicodedata
     root = tmp_path / 'photos'
     root.mkdir()
     nfd = unicodedata.normalize('NFD', 'café.jpg')
@@ -81,11 +87,10 @@ def test_listings_persist_across_restarts(tmp_path):
 
 
 def test_listing_payload_round_trips_undecodable_names(tmp_path):
-    from biggallery.listing import Listing
     odd = 'odd\udcff.jpg'
     listing = Listing('id', vfs.Location(()), 5, [(odd, 'i'), ('a.jpg', 'i')], [])
     cache = Cache(str(tmp_path / 'c.sqlite'), 1 << 30)
-    cache.put_listing('id', '/x', listing.gen, listing.payload())
+    cache.put_listing('id', listing.payload())
     cache.flush()
     payload = cache.get_listing('id')
     again = Listing('id', vfs.Location(()), payload['dev'], payload['entries'], [], presorted=True)
@@ -103,7 +108,6 @@ def test_scan_reports_progress(tmp_path, monkeypatch):
 
 
 def test_changed_file_is_invalidated_and_regenerated(tmp_path, client_for):
-    import pyvips
     root = tmp_path / 'live'
     root.mkdir()
     for i in range(3):
@@ -149,3 +153,67 @@ def test_recheck_clears_cached_errors(tree, client_for):
     c.cache.flush()
     assert c.cache.get_errors([key]) == {}
     assert client.post(f'/api/recheck?loc={listing["loc"]}&gen=stale').status_code == 409
+
+
+def test_writer_survives_errors_and_retries(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_mod.time, 'sleep', lambda s: None)
+    cache = Cache(str(tmp_path / 'c.sqlite'), 1 << 30)
+    real = Cache._apply_one
+    failures = []
+
+    def flaky(self, conn, op, now, touched):
+        if op[0] == 'tiles' and not failures:
+            failures.append(op)
+            raise UnicodeEncodeError('utf-8', 'x', 0, 1, 'simulated')
+        return real(self, conn, op, now, touched)
+    monkeypatch.setattr(Cache, '_apply_one', flaky)
+    cache.put_tiles('/a.jpg', (1, 1), [(64, 2, 2, FMT_RAW, b'x' * 16)], 'full')
+    assert cache.flush() and failures
+    assert cache.get_tiles([('/a.jpg', 64)])[0] is not None
+    cache.close()
+
+
+def test_failed_batch_still_releases_tombstones(tmp_path, monkeypatch):
+    monkeypatch.setattr(cache_mod.time, 'sleep', lambda s: None)
+    cache = Cache(str(tmp_path / 'c.sqlite'), 1 << 30)
+    store = TileStore(cache)
+
+    def broken(self, conn, op, now, touched):
+        raise OSError('disk full')
+    monkeypatch.setattr(Cache, '_apply_one', broken)
+    store.invalidate(['/gone.jpg'])
+    assert not cache.flush()
+    assert not store._tombstones and cache.failed_batches >= 1
+    cache.close()
+
+
+def test_undecodable_names_round_trip_through_the_store(store, cache):
+    odd = '/photos/caf\udce9.jpg'
+    store.put(odd, (1, 1), [Tile(64, 2, 2, b'x' * 16, FMT_RAW, b'x' * 16)])
+    store.put_error('/photos/bad\udcff.jpg', (1, 1), transient=False)
+    assert cache.flush()
+    store._recent.clear()
+    tile, error = store.lookup([(odd, 64), ('/photos/bad\udcff.jpg', 64)])
+    assert tile.width == 2 and error.fmt == 2
+    store.clear_errors_under('/photos')
+    assert cache.flush()
+    assert store.lookup([('/photos/bad\udcff.jpg', 64)]) == [None]
+
+
+def test_deleted_folder_is_reported_gone(tmp_path):
+    root = tmp_path / 'r'
+    (root / 'sub').mkdir(parents=True)
+    canon = vfs.canonical_root(str(root))
+    notes = []
+
+    async def scenario():
+        svc = ListingService(canon, Executors(), 1, lambda loc, msg: notes.append(msg))
+        top = await svc.get(svc.root_id)
+        child = svc.child(svc.root_id, top.gen, 0)
+        await svc.get(child)
+        shutil.rmtree(root / 'sub')
+        await svc.get(child, recheck=True)
+        await asyncio.sleep(0.2)
+        return child, svc
+    child, svc = asyncio.run(scenario())
+    assert {'t': 'listing_gone', 'loc': child} in notes and svc.peek(child) is None

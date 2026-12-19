@@ -159,7 +159,7 @@ class Scheduler:
             if record is not None:
                 self.hits += 1
                 session.offer(stream, index, record)
-                session.note_hit(stream, index, key[0], record.validator)
+                session.note_served(stream, index, src, record.validator, check=True)
                 continue
             if self._tiles.recently_failed(key[0]):
                 session.release(stream, index)
@@ -233,7 +233,9 @@ class Scheduler:
             by_tier = {t.tier: t for t in result.tiles}
             for session, stream, index in job.waiters:
                 tile = by_tier[stream[2]]
-                if not session.offer(stream, index, Record(tile.width, tile.height, FMT_RAW, tile.rgba)):
+                if session.offer(stream, index, Record(tile.width, tile.height, FMT_RAW, tile.rgba)):
+                    session.note_served(stream, index, job.source, result.validator, check=False)
+                else:
                     self.wasted_results += 1
                     session.release(stream, index)
             return
