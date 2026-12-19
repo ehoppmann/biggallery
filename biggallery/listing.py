@@ -19,19 +19,18 @@ class Listing:
     addressed by index; ``gen`` changes whenever names or kinds change.
     """
 
-    __slots__ = ('loc_id', 'loc', 'dev', 'mtime_ns', 'names', 'kinds', 'n_containers', 'gen', 'body', 'nbytes')
+    __slots__ = ('loc_id', 'loc', 'dev', 'names', 'kinds', 'gen', 'body', 'nbytes')
 
-    def __init__(self, loc_id, loc, dev, mtime_ns, entries, crumbs):
-        containers = sorted((e for e in entries if e[1] in vfs.CONTAINER_KINDS), key=lambda e: natural_sort_key(e[0]))
+    def __init__(self, loc_id, loc, dev, entries, crumbs):
+        containers = sorted((e for e in entries if e[1] in vfs.CONTAINER_KINDS),
+                            key=lambda e: natural_sort_key(e[0]))
         images = sorted((e for e in entries if e[1] == vfs.KIND_IMAGE), key=lambda e: natural_sort_key(e[0]))
         ordered = containers + images
         self.loc_id = loc_id
         self.loc = loc
         self.dev = dev
-        self.mtime_ns = mtime_ns
         self.names = [e[0] for e in ordered]
         self.kinds = ''.join(e[1] for e in ordered)
-        self.n_containers = len(containers)
         entries_json = json.dumps([[vfs.display_name(n), k] for n, k in ordered], ensure_ascii=False,
                                   separators=(',', ':')).encode()
         self.gen = content_hash(entries_json)
@@ -143,16 +142,6 @@ class ListingService:
             raise LookupError('zip archives are not supported yet')
         return self.register(vfs.Location(listing.loc.rel + (listing.names[index],)))
 
-    def item_source(self, loc_id, gen, index):
-        """Return the source of image ``index`` in listing ``loc_id`` at generation ``gen``.
-
-        :rtype: vfs.FileSource
-        """
-        listing = self._current(loc_id, gen)
-        if not 0 <= index < len(listing) or not listing.is_image(index):
-            raise LookupError('not an image')
-        return listing.source(self.root, index)
-
     def _current(self, loc_id, gen):
         listing = self._cache.get(loc_id)
         if listing is None or listing.gen != gen:
@@ -186,8 +175,8 @@ class ListingService:
         crumbs = self._crumbs(loc)
 
         def scan():
-            dev, mtime_ns, entries = vfs.scan_dir(self.root, loc.rel)
-            return Listing(loc_id, loc, dev, mtime_ns, entries, crumbs)
+            dev, _, entries = vfs.scan_dir(self.root, loc.rel)
+            return Listing(loc_id, loc, dev, entries, crumbs)
 
         listing = await self._ex.run_io(self._dev_hint(loc), scan)
         previous = self._cache.get(loc_id)

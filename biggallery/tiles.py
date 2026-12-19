@@ -8,7 +8,8 @@ from typing import NamedTuple
 from PIL import Image
 
 from biggallery.config import TRANSIENT_ERROR_TTL_S
-from biggallery.thumbs import FMT_RAW, FMT_WEBP
+from biggallery.jobs import FMT_WEBP
+from biggallery.protocol import RECORD
 
 FMT_ERROR = 2
 _TRANSIENT_LIMIT = 2
@@ -23,12 +24,12 @@ class Record(NamedTuple):
     data: bytes
 
     @property
-    def rgba_size(self):
-        """Bytes this record occupies once decoded to RGBA.
+    def wire_size(self):
+        """Bytes this record occupies in a frame once decoded to RGBA (header included).
 
         :rtype: int
         """
-        return self.width * self.height * 4
+        return RECORD.size + self.width * self.height * 4
 
 
 ERROR_RECORD = Record(0, 0, FMT_ERROR, b'')
@@ -74,20 +75,15 @@ class TileStore:
         :return: a Record, ERROR_RECORD for a cached error, or None for a miss, per key
         :rtype: list
         """
-        now = time.monotonic()
         out = []
         with self._lock:
             for key in keys:
                 rec = self._tiles.get(key)
                 if rec is not None:
                     self._tiles.move_to_end(key)
-                    out.append(rec)
                 elif key[0] in self._errors:
-                    out.append(ERROR_RECORD)
-                else:
-                    t = self._transient.get(key[0])
-                    out.append(ERROR_RECORD if t is not None and now - t[2] < TRANSIENT_ERROR_TTL_S and t[1] >= _TRANSIENT_LIMIT
-                               else None)
+                    rec = ERROR_RECORD
+                out.append(rec)
         return out
 
     def recently_failed(self, source_key):

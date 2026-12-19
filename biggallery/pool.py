@@ -16,10 +16,7 @@ import threading
 import time
 
 from biggallery.config import JOB_DEADLINE_S, WORKER_NICE
-from biggallery.thumbs import ERR_DECODE, ERR_IO, JobError
-
-ERR_TIMEOUT = 'timeout'
-ERR_CRASH = 'crash'
+from biggallery.jobs import ERR_CRASH, ERR_DECODE, ERR_TIMEOUT, JobError
 _MAX_ZOMBIES_PER_WORKER = 2
 
 
@@ -113,14 +110,13 @@ class WorkerPool:
             worker = await self._idle.get()
             if worker in self._workers:
                 break
-        worker.future = self._loop.create_future()
+        future = worker.future = self._loop.create_future()
         worker.started = time.monotonic()
         try:
             worker.conn.send(job)
         except (OSError, ValueError) as exc:
             self._replace(worker, JobError(ERR_CRASH, f'send failed: {exc}'))
-            return await worker.future
-        return await worker.future
+        return await future
 
     async def close(self):
         """Stop the dispatcher and terminate every worker."""
@@ -242,11 +238,3 @@ class WorkerPool:
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(fn, *args)
 
-
-def is_transient(error):
-    """Return whether a job error may succeed on retry (I/O trouble, timeouts, crashes).
-
-    :param JobError error: the error
-    :rtype: bool
-    """
-    return error.kind in (ERR_IO, ERR_TIMEOUT, ERR_CRASH)

@@ -3,6 +3,8 @@ import pathlib
 
 import pytest
 
+from biggallery import protocol
+
 os.environ.setdefault('VIPS_CONCURRENCY', '1')
 
 from tools.fixturelib import make_tree  # noqa: E402
@@ -23,7 +25,8 @@ def settings_for(tmp_path):
 
     def make(root, **kw):
         from biggallery.vfs import canonical_root
-        return Settings(root=canonical_root(str(root)), cache_dir=str(tmp_path / 'cache'), workers=kw.pop('workers', 2), **kw)
+        return Settings(root=canonical_root(str(root)), cache_dir=str(tmp_path / 'cache'),
+                        workers=kw.pop('workers', 2), **kw)
     return make
 
 
@@ -74,3 +77,14 @@ def live_server(settings_for):
     for server, thread in servers:
         server.should_exit = True
         thread.join(10)
+
+
+def decode_frame(buf):
+    _, _, want_id, seq, tier, count = protocol.HEADER.unpack_from(buf)
+    off, records = protocol.HEADER.size, []
+    for _ in range(count):
+        index, sub, kind, w, h, n = protocol.RECORD.unpack_from(buf, off)
+        off += protocol.RECORD.size
+        records.append((index, kind, w, h, buf[off:off + n]))
+        off += n
+    return want_id, seq, tier, records

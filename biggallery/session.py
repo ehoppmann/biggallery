@@ -1,19 +1,24 @@
 """One WebSocket connection: the client's current want, its window, flow-control credits and frame building.
 
-A *stream* is ``(loc_id, gen, tier)``: wants within one stream share bookkeeping (what is queued, what was
-sent in which frame), so scrolling does not resend tiles. Any change of stream resets it.
+A *stream* is ``(loc_id, gen, tier)``. Wants within one stream share bookkeeping (what is queued, what was sent
+in which frame), so scrolling does not resend tiles; a change of stream starts the bookkeeping afresh.
 """
 import asyncio
 import base64
 import binascii
 import collections
 import contextlib
+import logging
 import math
 from typing import NamedTuple
 
 from biggallery import protocol
 from biggallery.config import CREDIT_BYTES, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS
 from biggallery.tiles import FMT_ERROR, to_rgba
+from biggallery.utils import bitmap_indices, center_out_sorted
+
+log = logging.getLogger(__name__)
+_MAX_RECORDS = 65535
 
 
 class Want(NamedTuple):
@@ -22,16 +27,13 @@ class Want(NamedTuple):
     id: int
     stream: tuple
     listing: object
-    cols: int
-    visible: tuple
     window: tuple
-    missing: bytes
-    missing_start: int
+    center: int
     seq: int
 
 
 def clamp_window(n, cols, visible, lookahead_screens):
-    """Return the row-aligned window the server will serve: the visible range plus look-ahead above and below.
+    """Return the row-aligned window the server will serve: the visible rows plus look-ahead above and below.
 
     :param int n: number of items
     :param int cols: grid columns
@@ -47,24 +49,6 @@ def clamp_window(n, cols, visible, lookahead_screens):
     return max(0, (a // cols) * cols - extra), min(n, math.ceil(b / cols) * cols + extra)
 
 
-def center_out(start, end, center):
-    """Yield the integers in ``[start, end)`` ordered by distance from ``center``.
-
-    :param int start: range start
-    :param int end: range end (exclusive)
-    :param int center: where to start
-    """
-    center = max(start, min(center, end))
-    right, left = center, center - 1
-    while left >= start or right < end:
-        if right < end:
-            yield right
-            right += 1
-        if left >= start:
-            yield left
-            left -= 1
-
-
 class Session:
     """State and sending loop for one browser connection.
 
@@ -74,15 +58,17 @@ class Session:
     :param send_json: coroutine function sending a JSON message
     :param float lookahead_screens: look-ahead per side, in screens
     :param on_room: called when the session can accept more ready tiles (wakes the scheduler)
+    :param on_fail: called if the sender loop fails (closes the connection)
     """
 
-    def __init__(self, listings, executors, send_bytes, send_json, lookahead_screens, on_room):
+    def __init__(self, listings, executors, send_bytes, send_json, lookahead_screens, on_room, on_fail=None):
         self._listings = listings
         self._ex = executors
         self._send_bytes = send_bytes
         self._send_json = send_json
         self._lookahead = lookahead_screens
         self._on_room = on_room
+        self._on_fail = on_fail
         self._send_lock = asyncio.Lock()
         self._event = asyncio.Event()
         self.want = None
@@ -121,15 +107,16 @@ class Session:
         window = (max(lo, win[0]), min(hi, win[1]))
         stream = (loc_id, gen, tier)
         if self.want is None or self.want.stream != stream:
-            self._queued.clear()
-            self._sent_seq.clear()
-            self._drop_ready(lambda item: True)
+            self._queued = set()
+            self._sent_seq = {}
+            self._drop_ready(lambda index: True)
         else:
-            self._queued.intersection_update(range(*window))
-            self._drop_ready(lambda item: not window[0] <= item[1] < window[1])
-        self.want = Want(want_id, stream, listing, cols, visible, window, missing, win[0], seq)
+            self._queued = {i for i in self._queued if window[0] <= i < window[1]}
+            self._drop_ready(lambda index: not window[0] <= index < window[1])
         center = (visible[0] + visible[1]) // 2
-        self._order = (i for i in center_out(window[0], window[1], center) if self._needs(i))
+        self.want = Want(want_id, stream, listing, window, center, seq)
+        candidates = bitmap_indices(missing, win[0], window[0], window[1])
+        self._order = (i for i in center_out_sorted(candidates, center) if self._needs(i))
         self._on_room()
         return True
 
@@ -176,6 +163,14 @@ class Session:
         return (not self.closed and want is not None and want.stream == stream
                 and want.window[0] <= index < want.window[1])
 
+    def distance(self, index):
+        """Return how far ``index`` is from the centre of the current view (for prioritising work).
+
+        :param int index: item index
+        :rtype: int
+        """
+        return abs(index - self.want.center) if self.want is not None else 1 << 62
+
     def offer(self, stream, index, record, tier=None):
         """Queue a tile (or cached error) for sending if it is still wanted.
 
@@ -188,8 +183,8 @@ class Session:
         """
         if not self.wants(stream, index):
             return False
-        self._ready.append((self.want.id, index, tier or stream[2], record))
-        self._ready_bytes += record.rgba_size
+        self._ready.append((index, tier or stream[2], record))
+        self._ready_bytes += record.wire_size
         self._event.set()
         return True
 
@@ -221,70 +216,75 @@ class Session:
                 await self._send_json(msg)
 
     async def run_sender(self):
-        """Send ready tiles as frames while credit allows, until the session closes."""
-        while not self.closed:
-            await self._event.wait()
-            self._event.clear()
-            while self._ready and self.credits > 0 and not self.closed:
-                frame, count = await self._build_frame()
-                if frame is None:
-                    continue
-                async with self._send_lock:
-                    await self._send_bytes(frame)
-                self.credits -= len(frame)
-                self.frames_sent += 1
-            if self.has_room():
-                self._on_room()
+        """Send ready tiles as frames while credit allows, until the session closes or sending fails."""
+        try:
+            while not self.closed:
+                await self._event.wait()
+                self._event.clear()
+                while self._ready and self.credits > 0 and not self.closed:
+                    frame = await self._build_frame()
+                    if frame is None:
+                        continue
+                    async with self._send_lock:
+                        await self._send_bytes(frame)
+                    self.credits -= len(frame)
+                    self.frames_sent += 1
+                if self.has_room():
+                    self._on_room()
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a dead sender must not leave the connection open and silent
+            log.exception('tile sender failed; closing the connection')
+            self.close()
+            if self._on_fail is not None:
+                await self._on_fail()
 
     def _needs(self, index):
         want = self.want
         if index in self._queued or not want.listing.is_image(index):
-            return False
-        bit = index - want.missing_start
-        if bit < 0 or (bit >> 3) >= len(want.missing) or not want.missing[bit >> 3] & (1 << (bit & 7)):
             return False
         return self._sent_seq.get(index, 0) <= want.seq
 
     def _drop_ready(self, predicate):
         kept = collections.deque()
         for item in self._ready:
-            if predicate(item):
-                self._ready_bytes -= item[3].rgba_size
+            if predicate(item[0]):
+                self._ready_bytes -= item[2].wire_size
             else:
                 kept.append(item)
         self._ready = kept
 
     async def _build_frame(self):
-        want = self.want
+        want, queued, sent_seq = self.want, self._queued, self._sent_seq
         budget = min(FRAME_MAX_BYTES, self.credits)
         batch, size, tier = [], protocol.HEADER.size, None
-        while self._ready:
-            want_id, index, rec_tier, record = self._ready[0]
-            if want is None or want_id != want.id or not want.window[0] <= index < want.window[1]:
+        while self._ready and len(batch) < _MAX_RECORDS:
+            index, rec_tier, record = self._ready[0]
+            if not want.window[0] <= index < want.window[1]:
                 self._ready.popleft()
-                self._ready_bytes -= record.rgba_size
-                self._queued.discard(index)
+                self._ready_bytes -= record.wire_size
+                queued.discard(index)
                 continue
-            rec_size = protocol.record_size(record.rgba_size)
-            if batch and (rec_tier != tier or size + rec_size > budget):
+            if batch and (rec_tier != tier or size + record.wire_size > budget):
                 break
             self._ready.popleft()
-            self._ready_bytes -= record.rgba_size
+            self._ready_bytes -= record.wire_size
             batch.append((index, record))
-            size += rec_size
+            size += record.wire_size
             tier = rec_tier
         if not batch:
-            return None, 0
-        pixels = await self._ex.run_cpu(to_rgba, [r for _, r in batch if r.fmt != FMT_ERROR])
-        it = iter(pixels)
+            return None
+        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, r in batch if r.fmt != FMT_ERROR]))
+        if self.want is not None and self.want.stream == want.stream:
+            queued, sent_seq = self._queued, self._sent_seq
         self._seq += 1
         records = []
         for index, record in batch:
-            self._queued.discard(index)
+            queued.discard(index)
             if record.fmt == FMT_ERROR:
                 records.append((index, 0, protocol.REC_ERROR, 0, 0, b''))
             else:
-                records.append((index, 0, protocol.REC_PIXELS, record.width, record.height, next(it)))
+                records.append((index, 0, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
             if tier == want.stream[2]:
-                self._sent_seq[index] = self._seq
-        return protocol.pack_frame(want.id, self._seq, tier, records), len(records)
+                sent_seq[index] = self._seq
+        return protocol.pack_frame(want.id, self._seq, tier, records)

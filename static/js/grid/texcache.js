@@ -37,6 +37,7 @@ export class TexCache {
    * @param {number} n number of items in the listing
    */
   reset(n) {
+    for (const tile of this.pending || []) this.settle(tile);
     this.n = n;
     this.layerTier = new Int16Array(this.depth).fill(-1);
     /** @type {(Int32Array | null)[]} */ this.freeStack = new Array(this.depth).fill(null);
@@ -54,6 +55,7 @@ export class TexCache {
     this.dirtyMax = this.dataRows - 1;
     this.layersChanged = true;
     /** @type {PendingTile[]} */ this.pending = [];
+    this.pendingMark = TIERS.map(() => new Uint8Array(n));
     this.orderedFor = NaN;
   }
 
@@ -74,7 +76,8 @@ export class TexCache {
    * @returns {boolean}
    */
   has(index, tier) {
-    return this.broken[index] === 1 || this.itemSlot[TIERS.indexOf(tier)][index] >= 0;
+    const t = TIERS.indexOf(tier);
+    return this.broken[index] === 1 || this.itemSlot[t][index] >= 0 || this.pendingMark[t][index] === 1;
   }
 
   /**
@@ -82,8 +85,20 @@ export class TexCache {
    * @param {PendingTile} tile
    */
   enqueue(tile) {
+    const t = TIERS.indexOf(tile.tier);
+    if (t >= 0 && tile.index < this.n) this.pendingMark[t][tile.index] = 1;
     this.pending.push(tile);
     this.orderedFor = NaN;
+  }
+
+  /**
+   * Finish with a queued tile (uploaded or dropped): clear its pending mark and ack its frame when complete.
+   * @param {PendingTile} tile
+   */
+  settle(tile) {
+    const t = TIERS.indexOf(tile.tier);
+    if (t >= 0 && tile.index < this.n) this.pendingMark[t][tile.index] = 0;
+    if (--tile.frame.remaining === 0) tile.frame.ack(tile.frame.bytes);
   }
 
   /**
@@ -105,6 +120,7 @@ export class TexCache {
     while (this.pending.length) {
       if ((done & 15) === 15 && performance.now() > deadline) break;
       const tile = /** @type {PendingTile} */ (this.pending.pop());
+      this.settle(tile);
       if (tile.index < this.n && tile.index >= win0 && tile.index < win1) {
         if (tile.pixels === null) {
           this.broken[tile.index] = 1;
@@ -114,7 +130,6 @@ export class TexCache {
         }
         done++;
       }
-      if (--tile.frame.remaining === 0) tile.frame.ack(tile.frame.bytes);
     }
     return done;
   }
@@ -151,7 +166,8 @@ export class TexCache {
   }
 
   /**
-   * Allocate a slot of `tier`; returns (layer << 16 | slot) or -1.
+   * Allocate a slot of `tier`; returns (layer << 16 | slot) or -1. Only target-tier tiles may evict others;
+   * a fallback-tier tile with no free space is dropped.
    * @param {number} tier
    * @returns {number}
    */
@@ -168,6 +184,7 @@ export class TexCache {
           return (l << 16) | /** @type {Int32Array} */ (this.freeStack[l])[--this.freeTop[l]];
         }
       }
+      if (tier !== this.target) break;
       if (attempt === 0 && this.evictLayer(tier, true)) continue;
       if (attempt <= 1 && this.evictOutside(tier)) continue;
       if (attempt <= 2 && this.evictLayer(tier, false)) continue;

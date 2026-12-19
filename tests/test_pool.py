@@ -49,3 +49,21 @@ def test_unknown_job_is_an_error_not_a_crash():
         finally:
             await p.close()
     run(scenario())
+
+
+def test_dead_idle_worker_yields_an_error_not_an_exception(tree):
+    async def scenario():
+        p = pool_mod.WorkerPool(1, deadline=5.0)
+        await p.start()
+        try:
+            for w in list(p._workers):
+                w.process.kill()
+                w.process.join(5)
+            good = thumbs.ThumbJob(vfs.FileSource(0, str(tree), ('top_2.jpg',)), 64)
+            first = await asyncio.wait_for(p.run(good), 20)
+            assert isinstance(first, (thumbs.JobError, thumbs.ThumbResult))
+            second = await asyncio.wait_for(p.run(good), 20)
+            assert isinstance(second, thumbs.ThumbResult)
+        finally:
+            await p.close()
+    run(scenario())

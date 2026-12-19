@@ -162,13 +162,17 @@ export function itemAt(layout, x, y) {
 }
 
 /**
- * Content y of the top of row `row`.
+ * The item nearest a point (clamped into the grid), for keeping it in place across zoom and resize.
  * @param {Layout} layout
- * @param {number} row
+ * @param {number} x viewport x
+ * @param {number} y content y
  * @returns {number}
  */
-export function rowTop(layout, row) {
-  return layout.gap + row * layout.pitchY;
+export function itemNear(layout, x, y) {
+  if (!layout.n) return -1;
+  const col = Math.max(0, Math.min(layout.cols - 1, Math.floor((x - layout.left) / layout.pitchX)));
+  const row = Math.max(0, Math.min(layout.rows - 1, Math.floor((y - layout.gap) / layout.pitchY)));
+  return Math.min(layout.n - 1, row * layout.cols + col);
 }
 
 /**

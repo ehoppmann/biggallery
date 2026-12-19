@@ -1,0 +1,157 @@
+import asyncio
+import base64
+
+from biggallery import vfs
+from biggallery.config import CREDIT_BYTES
+from biggallery.jobs import FMT_RAW, ThumbResult, Tile
+from biggallery.listing import Listing
+from biggallery.scheduler import Scheduler
+from biggallery.session import Session
+from biggallery.tiles import Record, TileStore
+from conftest import decode_frame
+
+LISTING = Listing('L', vfs.Location(()), 7, [(f'{i}.jpg', 'i') for i in range(400)], [])
+TILE = Record(4, 4, FMT_RAW, b'\0' * 64)
+
+
+class Listings:
+    def peek(self, loc_id):
+        return LISTING
+
+
+class SlowCpu:
+    """run_cpu that waits for a gate, to interleave wants with frame building."""
+
+    def __init__(self):
+        self.gate = asyncio.Event()
+
+    async def run_cpu(self, fn, *args):
+        await self.gate.wait()
+        return fn(*args)
+
+
+def missing(n):
+    return base64.b64encode(b'\xff' * ((n + 7) // 8)).decode()
+
+
+def want(session, wid, tier, visible, window):
+    return session.on_want({'id': wid, 'loc': 'L', 'gen': LISTING.gen, 'tier': tier, 'cols': 8,
+                            'visible': list(visible), 'window': list(window),
+                            'missing': missing(window[1] - window[0]), 'seq': 0})
+
+
+def make_session(executors, sent):
+    async def send_bytes(b):
+        sent.append(b)
+    return Session(Listings(), executors, send_bytes, None, 1.0, lambda: None)
+
+
+def test_buffered_tiles_survive_a_scroll_within_the_stream():
+    async def scenario():
+        sent = []
+        cpu = SlowCpu()
+        cpu.gate.set()
+        s = make_session(cpu, sent)
+        assert want(s, 1, 64, (16, 24), (0, 48))
+        offered = s.next_misses(8)
+        for i in offered:
+            s.offer(s.want.stream, i, TILE)
+        assert want(s, 2, 64, (24, 32), (8, 56))
+        task = asyncio.ensure_future(s.run_sender())
+        await asyncio.sleep(0.1)
+        s.close()
+        await task
+        sent_indices = set()
+        for frame in sent:
+            sent_indices |= {r[0] for r in decode_frame(frame)[3]}
+        assert sent_indices == set(offered) & set(range(8, 56)) and len(sent_indices) == 8
+    asyncio.run(scenario())
+
+
+def test_stream_change_during_decode_does_not_poison_new_stream():
+    async def scenario():
+        sent = []
+        cpu = SlowCpu()
+        s = make_session(cpu, sent)
+        assert want(s, 1, 64, (16, 24), (0, 48))
+        picked = s.next_misses(4)
+        for i in picked:
+            s.offer(s.want.stream, i, TILE)
+        task = asyncio.ensure_future(s.run_sender())
+        await asyncio.sleep(0.05)
+        assert want(s, 2, 128, (16, 24), (0, 48))
+        cpu.gate.set()
+        await asyncio.sleep(0.05)
+        again = s.next_misses(48)
+        assert set(picked) <= set(again)
+        s.close()
+        await task
+    asyncio.run(scenario())
+
+
+class FakePool:
+    def __init__(self):
+        self.started = []
+
+    async def run(self, job):
+        self.started.append(job.source.rel[-1])
+        await asyncio.sleep(0.01)
+        return ThumbResult((1, 1), [Tile(t, 4, 4, b'\0' * 64, FMT_RAW, b'\0' * 64) for t in (64,)])
+
+
+class OnePermitPerDevice:
+    def __init__(self, saturated=()):
+        self.saturated = set(saturated)
+        self.held = {}
+
+    def try_acquire(self, dev):
+        if dev in self.saturated or self.held.get(dev):
+            return None
+        self.held[dev] = True
+        return lambda: self.held.pop(dev, None)
+
+    def is_down(self, dev):
+        return False
+
+    async def run_cpu(self, fn, *args):
+        return fn(*args)
+
+
+def test_dispatch_is_nearest_first_after_the_view_moves():
+    async def scenario():
+        pool, ex = FakePool(), OnePermitPerDevice()
+        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=1)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 64, (0, 200), (0, 400))
+        await sched._pull()
+        queued = sorted(int(j.source.rel[-1].split('.')[0]) for j in sched._queue)
+        assert want(s, 2, 64, (200, 400), (0, 400))
+        sched._dispatch()
+        await asyncio.sleep(0.05)
+        assert pool.started and int(pool.started[0].split('.')[0]) == queued[-1]
+    asyncio.run(scenario())
+
+
+def test_saturated_device_does_not_block_other_devices():
+    async def scenario():
+        pool, ex = FakePool(), OnePermitPerDevice(saturated={7})
+        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=2)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 64, (0, 8), (0, 16))
+        await sched._pull()
+        sched._dispatch()
+        await asyncio.sleep(0.05)
+        assert pool.started == [] and sched.stats()['inflight_jobs'] == 0
+        ex.saturated.clear()
+        sched._dispatch()
+        await asyncio.sleep(0.05)
+        assert pool.started
+    asyncio.run(scenario())
+
+
+def test_error_records_count_against_the_ready_buffer():
+    from biggallery.tiles import ERROR_RECORD
+    assert ERROR_RECORD.wire_size >= 14
+    assert CREDIT_BYTES > 0

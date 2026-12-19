@@ -1,8 +1,6 @@
 """Command line entry point: ``python -m biggallery [PATH]``."""
 import argparse
-import errno
 import os
-import socket
 import sys
 
 os.environ.setdefault('VIPS_CONCURRENCY', '1')
@@ -12,29 +10,7 @@ import uvicorn  # noqa: E402
 from biggallery import vfs  # noqa: E402
 from biggallery.config import DEFAULT_CACHE_MAX, DEFAULT_LOOKAHEAD_SCREENS, DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
-from biggallery.utils import parse_size  # noqa: E402
-
-
-def bind_free_port(preferred, attempts=50):
-    """Bind a listening socket on 127.0.0.1, trying ``preferred`` and the following ports.
-
-    :param int preferred: first port to try
-    :param int attempts: how many consecutive ports to try
-    :return: the bound socket
-    :rtype: socket.socket
-    """
-    for port in range(preferred, preferred + attempts):
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        try:
-            sock.bind(('127.0.0.1', port))
-        except OSError as exc:
-            sock.close()
-            if exc.errno != errno.EADDRINUSE:
-                raise
-            continue
-        sock.listen(128)
-        return sock
-    raise OSError(errno.EADDRINUSE, f'no free port in {preferred}-{preferred + attempts - 1}')
+from biggallery.utils import bind_free_port, parse_size  # noqa: E402
 
 
 def main(argv=None):

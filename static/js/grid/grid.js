@@ -7,8 +7,8 @@ import { REC_ERROR, REC_PIXELS } from '../api.js';
 import { Renderer } from './gl.js';
 import { Labels } from './labels.js';
 import {
-  MAX_CELL, computeLayout, contentTop, fitAllCell, itemAt, scrollHeight, scrollTopFor, tierFor, visibleRange,
-  wantWindow,
+  MAX_CELL, computeLayout, contentTop, fitAllCell, itemAt, itemNear, scrollHeight, scrollTopFor, tierFor,
+  visibleRange, wantWindow,
 } from './layout.js';
 import { TexCache } from './texcache.js';
 
@@ -105,19 +105,18 @@ export class Grid {
     const n = this.listing ? this.listing.names.length : 0;
     const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
     const old = this.layout;
-    let centerItem = -1, centerFrac = 0.5;
+    let anchorItem = -1, anchorY = 0;
     if (anchor && old.n) {
       const top = contentTop(old, this.scroller.scrollTop, height);
-      centerItem = Math.min(old.n - 1, Math.floor((top + height / 2 - old.gap) / old.pitchY) * old.cols);
-      centerFrac = 0.5;
+      anchorItem = itemNear(old, width / 2, top + height / 2);
+      anchorY = old.gap + Math.floor(anchorItem / old.cols) * old.pitchY + old.cell / 2 - top;
     }
     const cell = this.fit ? fitAllCell(n, width, height) : this.cell;
     this.layout = computeLayout(n, width, cell);
     this.spacer.style.height = `${Math.max(0, scrollHeight(this.layout, height) - height)}px`;
-    if (centerItem >= 0) {
-      const row = Math.floor(centerItem / this.layout.cols);
-      const top = this.layout.gap + row * this.layout.pitchY + this.layout.pitchY / 2 - height * centerFrac;
-      this.scroller.scrollTop = scrollTopFor(this.layout, top, height);
+    if (anchorItem >= 0) {
+      const L = this.layout, row = Math.floor(anchorItem / L.cols);
+      this.scroller.scrollTop = scrollTopFor(L, L.gap + row * L.pitchY + L.cell / 2 - anchorY, height);
     }
     this.schedule();
   }
@@ -242,7 +241,7 @@ export class Grid {
 
   contextRestored() {
     this.renderer.init();
-    this.cache = new TexCache(this.renderer.depth, (l, x, y, w, h, p) => this.renderer.uploadTile(l, x, y, w, h, p));
+    this.cache.depth = this.renderer.depth;
     this.cache.reset(this.listing ? this.listing.names.length : 0);
     this.resendWant();
   }

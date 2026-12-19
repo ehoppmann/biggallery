@@ -8,13 +8,13 @@ from biggallery.listing import Listing, ListingService, StaleListing
 
 
 def make(entries):
-    return Listing('id', vfs.Location(()), 1, 0, entries, [])
+    return Listing('id', vfs.Location(()), 1, entries, [])
 
 
 def test_containers_first_then_images_naturally():
     listing = make([('b10.jpg', 'i'), ('b2.jpg', 'i'), ('zz', 'd'), ('a.zip', 'z'), ('Album 3', 'd')])
     assert listing.names == ['a.zip', 'Album 3', 'zz', 'b2.jpg', 'b10.jpg']
-    assert listing.n_containers == 3 and listing.is_image(3) and not listing.is_image(0)
+    assert listing.is_image(3) and not listing.is_image(2)
 
 
 def test_gen_depends_only_on_entries():

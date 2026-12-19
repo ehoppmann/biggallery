@@ -1,50 +1,11 @@
 """Thumbnail generation. Runs only inside worker processes (see :mod:`biggallery.pool`)."""
 import os
-from typing import NamedTuple
 
 import pyvips
 
 from biggallery import vfs
 from biggallery.config import RAW_STORAGE_MAX_TIER, TIERS
-
-FMT_RAW = 0
-FMT_WEBP = 1
-
-ERR_DECODE = 'decode'
-ERR_IO = 'io'
-
-
-class Tile(NamedTuple):
-    """One tier of one image: raw RGBA to send now and the bytes to store."""
-
-    tier: int
-    width: int
-    height: int
-    rgba: bytes
-    fmt: int
-    stored: bytes
-
-
-class JobError(NamedTuple):
-    """A failed job. ``kind`` is ERR_DECODE (deterministic, cacheable) or ERR_IO (transient)."""
-
-    kind: str
-    message: str
-
-
-class ThumbJob(NamedTuple):
-    """Make tiers up to ``max_tier`` for ``source``."""
-
-    source: vfs.FileSource
-    max_tier: int
-
-
-class ThumbResult(NamedTuple):
-    """Tiles for every tier <= the requested one, largest first, with the source's validator."""
-
-    validator: tuple
-    tiles: list
-
+from biggallery.jobs import ERR_DECODE, ERR_IO, FMT_RAW, FMT_WEBP, JobError, ThumbJob, ThumbResult, Tile
 
 def _to_srgb_rgba(img):
     if img.get_typeof('icc-profile-data'):
@@ -102,6 +63,7 @@ def make_thumbs(job):
         return JobError(ERR_DECODE, str(exc))
     except OSError as exc:
         return JobError(ERR_IO, str(exc))
+    validator = None
     try:
         st = os.fstat(fd)
         validator = (st.st_size, st.st_mtime_ns)
@@ -110,9 +72,9 @@ def make_thumbs(job):
         img = _to_srgb_rgba(img.copy_memory())
         return ThumbResult(validator, tiles_from_image(img, job.max_tier))
     except pyvips.Error as exc:
-        return JobError(ERR_DECODE, str(exc).strip().splitlines()[-1][:200])
+        return JobError(ERR_DECODE, str(exc).strip().splitlines()[-1][:200], validator)
     except OSError as exc:
-        return JobError(ERR_IO, str(exc))
+        return JobError(ERR_IO, str(exc), validator)
     finally:
         os.close(fd)
 

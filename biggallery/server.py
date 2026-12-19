@@ -11,7 +11,7 @@ from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect
 
-from biggallery.config import PROTOCOL_VERSION
+from biggallery.config import IO_PERMITS_PER_DEVICE, PROTOCOL_VERSION
 from biggallery.executors import DeviceDown, Executors
 from biggallery.listing import ListingService, StaleListing
 from biggallery.pool import WorkerPool
@@ -50,7 +50,8 @@ class Guard:
             if headers.get(b'origin') not in {b'http://' + h for h in hosts}:
                 return await self._reject(scope, send, 403)
             return await self.app(scope, receive, send)
-        if scope['path'].startswith('/api/') and headers.get(b'sec-fetch-site', b'none') not in (b'same-origin', b'none'):
+        site = headers.get(b'sec-fetch-site', b'none')
+        if scope['path'].startswith('/api/') and site not in (b'same-origin', b'none'):
             return await self._reject(scope, send, 403)
         csp = (f"default-src 'self'; connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port}; "
                f"img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'").encode()
@@ -116,12 +117,11 @@ class Components:
 
     def __init__(self, settings):
         self.settings = settings
-        self.executors = Executors()
+        self.executors = Executors(permits=settings.workers + IO_PERMITS_PER_DEVICE)
         self.pool = WorkerPool(settings.workers)
         self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify)
         self.tiles = TileStore(max_bytes=min(settings.cache_max, 2 * 1024 ** 3))
-        self.scheduler = Scheduler(settings.root, self.listings, self.tiles, self.pool, self.executors,
-                                   settings.workers)
+        self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers)
         self.lag = LagProbe()
 
     async def start(self):
@@ -207,7 +207,7 @@ async def ws_endpoint(websocket):
     c = websocket.app.state.components
     await websocket.accept()
     session = Session(c.listings, c.executors, websocket.send_bytes, websocket.send_json,
-                      c.settings.lookahead_screens, c.scheduler.wake)
+                      c.settings.lookahead_screens, c.scheduler.wake, on_fail=websocket.close)
     c.scheduler.register(session)
     sender = asyncio.ensure_future(session.run_sender())
     try:

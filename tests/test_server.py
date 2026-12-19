@@ -7,20 +7,9 @@ from starlette.websockets import WebSocketDisconnect
 
 from biggallery import protocol
 from biggallery.config import CREDIT_BYTES
-from conftest import ORIGIN, TEST_PORT
+from conftest import ORIGIN, TEST_PORT, decode_frame
 
 WS_URL = f'ws://127.0.0.1:{TEST_PORT}/ws'
-
-
-def decode_frame(buf):
-    _, _, want_id, seq, tier, count = protocol.HEADER.unpack_from(buf)
-    off, records = protocol.HEADER.size, []
-    for _ in range(count):
-        index, sub, kind, w, h, n = protocol.RECORD.unpack_from(buf, off)
-        off += protocol.RECORD.size
-        records.append((index, kind, w, h, buf[off:off + n]))
-        off += n
-    return want_id, seq, tier, records
 
 
 def all_missing(n):
@@ -97,7 +86,7 @@ def test_session_respects_credits():
     from biggallery.thumbs import FMT_RAW
     from biggallery.tiles import Record
 
-    listing = Listing('L', vfs.Location(()), 1, 0, [(f'{i}.jpg', 'i') for i in range(40)], [])
+    listing = Listing('L', vfs.Location(()), 1, [(f'{i}.jpg', 'i') for i in range(40)], [])
 
     class Listings:
         def peek(self, loc_id):
@@ -115,14 +104,14 @@ def test_session_respects_credits():
                                     'visible': [0, 4], 'window': [0, 4], 'missing': '', 'seq': 0})
         stream = session.want.stream
         indices = session.next_misses(100)
-        assert indices[:4] == [20, 19, 21, 18] and len(indices) == 40
+        assert indices[:4] == [20, 21, 19, 22] and len(indices) == 40
         tile = Record(512, 384, FMT_RAW, b'\0' * (512 * 384 * 4))
         for i in indices:
             session.offer(stream, i, tile)
         task = asyncio.ensure_future(session.run_sender())
         await asyncio.sleep(0.3)
         first = sum(len(b) for b in sent)
-        assert CREDIT_BYTES <= first < CREDIT_BYTES + 2 * tile.rgba_size
+        assert CREDIT_BYTES <= first < CREDIT_BYTES + 2 * tile.wire_size
         await asyncio.sleep(0.3)
         assert sum(len(b) for b in sent) == first
         session.on_ack(first)

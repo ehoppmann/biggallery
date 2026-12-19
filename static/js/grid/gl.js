@@ -101,7 +101,7 @@ function folderIcon(size) {
  * @property {number} dpr
  * @property {import('./layout.js').Layout} layout
  * @property {number} topRow first row partly on screen
- * @property {number} topOffset y of that row's top minus its rowTop (<= 0)
+ * @property {number} topOffset topRow * pitchY minus the content y at the viewport top (<= 0)
  * @property {[number, number]} images visible image item range
  * @property {[number, number]} containers visible container item range
  */

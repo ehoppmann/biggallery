@@ -10,6 +10,7 @@ const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 const crumbs = /** @type {HTMLElement} */ (document.getElementById('crumbs'));
 const slider = /** @type {HTMLInputElement} */ (document.getElementById('size'));
 
+let navSeq = 0;
 /** @type {Grid} */
 let grid;
 const channel = new Channel({
@@ -58,16 +59,19 @@ function renderCrumbs(path) {
  * @param {boolean} [push]
  */
 async function navigate(loc, push = true) {
+  const seq = ++navSeq;
   setStatus('Loading…');
   channel.send({ t: 'view', loc });
   let listing;
   try {
     listing = await fetchListing(loc);
   } catch (err) {
+    if (seq !== navSeq) return;
     if (loc !== 'root') return navigate('root', push);
     setStatus(`Cannot list folder: ${err}`);
     return;
   }
+  if (seq !== navSeq) return;
   state.listing = listing;
   channel.send({ t: 'view', loc: listing.loc });
   grid.setListing(listing, sliderSize);
