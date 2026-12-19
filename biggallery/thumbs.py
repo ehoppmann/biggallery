@@ -128,8 +128,8 @@ def _open(src):
     def make_source():
         os.lseek(fd, 0, os.SEEK_SET)
         return pyvips.Source.new_from_descriptor(fd)
-    return (st.st_size, st.st_mtime_ns), lambda offset, size: os.pread(fd, size, offset), make_source, \
-        lambda: os.close(fd)
+    return ((st.st_size, st.st_mtime_ns), lambda offset, size: os.pread(fd, size, offset), make_source,
+            lambda: os.close(fd))
 
 
 def make_thumbs(job):
@@ -142,7 +142,8 @@ def make_thumbs(job):
     try:
         validator, read, make_source, close = _open(job.source)
     except (PermissionError, vfs.SourceError) as exc:
-        return JobError(ERR_DECODE, str(exc))
+        known = vfs.validator_of(job.source) if isinstance(job.source, vfs.ZipSource) else None
+        return JobError(ERR_DECODE, str(exc), known)
     except OSError as exc:
         return JobError(ERR_IO, str(exc))
     try:

@@ -20,7 +20,7 @@ from biggallery.utils import bitmap_indices, center_out_sorted
 
 log = logging.getLogger(__name__)
 _MAX_RECORDS = 65535
-_WANTED_KINDS = frozenset({vfs.KIND_IMAGE, vfs.KIND_DIR, vfs.KIND_ZIP})
+_WANTED_KINDS = vfs.OPENABLE_KINDS | {vfs.KIND_IMAGE}
 
 
 class Want(NamedTuple):
@@ -374,8 +374,8 @@ class Session:
                 records.append((index, 0, protocol.REC_COUNT, record.width, 0, b''))
             else:
                 records.append((index, sub, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
-            if sub == 0 and tier == want.stream[2] and (record.fmt == FMT_COUNT or not want.listing.kinds[index]
-                                                        in (vfs.KIND_DIR, vfs.KIND_ZIP)):
+            if sub == 0 and tier == want.stream[2] and (record.fmt == FMT_COUNT
+                                                        or want.listing.kinds[index] not in vfs.OPENABLE_KINDS):
                 queued.discard(index)
                 sent_seq[index] = self._seq
         return protocol.pack_frame(want.id, self._seq, tier, records)

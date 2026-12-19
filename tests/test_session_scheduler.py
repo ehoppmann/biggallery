@@ -1,6 +1,7 @@
 import asyncio
 import base64
 
+import biggallery.scheduler as scheduler_mod
 from biggallery import vfs
 from biggallery.config import CREDIT_BYTES
 from biggallery.executors import DeviceDown
@@ -137,7 +138,7 @@ class OnePermitPerDevice:
 def test_dispatch_is_nearest_first_after_the_view_moves():
     async def scenario():
         pool, ex = FakePool(), OnePermitPerDevice()
-        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=1)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=1, listings=None)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 200), (0, 400))
@@ -153,7 +154,7 @@ def test_dispatch_is_nearest_first_after_the_view_moves():
 def test_saturated_device_does_not_block_other_devices():
     async def scenario():
         pool, ex = FakePool(), OnePermitPerDevice(saturated={7})
-        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=2)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=2, listings=None)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 8), (0, 16))
@@ -190,7 +191,7 @@ def test_cold_jpeg_gets_a_preview_tile_first():
         pool = PreviewPool()
         ex = OnePermitPerDevice()
         ex.try_acquire = lambda dev: (lambda: None)
-        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4)
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4, listings=None)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 256, (0, 1), (0, 1))
@@ -240,7 +241,7 @@ def run_cold(pool, store=None):
     async def scenario():
         ex = OnePermitPerDevice()
         ex.try_acquire = lambda dev: (lambda: None)
-        sched = Scheduler('/r', store or MemoryStore(), pool, ex, pool_size=4)
+        sched = Scheduler('/r', store or MemoryStore(), pool, ex, pool_size=4, listings=None)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 256, (0, 1), (0, 1))
@@ -267,7 +268,7 @@ def test_cached_preview_is_offered_without_a_preview_job():
 def test_fresh_want_bypasses_a_full_queue():
     async def scenario():
         ex = OnePermitPerDevice(saturated={7})
-        sched = Scheduler('/r', MemoryStore(), FakePool(), ex, pool_size=1)
+        sched = Scheduler('/r', MemoryStore(), FakePool(), ex, pool_size=1, listings=None)
         s = make_session(ex, [])
         sched.register(s)
         assert want(s, 1, 64, (0, 8), (0, 400))
@@ -315,3 +316,82 @@ def test_invalidation_survives_a_tier_change():
         assert ex.calls == 2
         assert [(i, rec.fmt) for i, _, _, rec in s._ready] == [(3, 3)]
     asyncio.run(scenario())
+
+
+CONTAINERS = Listing('C', vfs.Location(()), 7, [(f'd{i}', 'd') for i in range(3000)], [])
+
+
+class ContainerListings:
+    def __init__(self, sources=None, hang=False):
+        self.sources = sources or []
+        self.hang = hang
+
+    def peek(self, loc_id):
+        return CONTAINERS
+
+    def register(self, loc):
+        return '/'.join(loc.rel)
+
+    async def preview_sources(self, loc_id):
+        if self.hang:
+            await asyncio.sleep(3600)
+        return self.sources
+
+
+def container_session(ex, listings):
+    async def send_bytes(b):
+        pass
+    s = Session(listings, None, ex, send_bytes, None, 1.0, lambda: None)
+    assert s.on_want({'id': 1, 'loc': 'C', 'gen': CONTAINERS.gen, 'tier': 64, 'cols': 100, 'visible': [0, 3000],
+                      'window': [0, 3000], 'missing': missing(3000), 'seq': 0})
+    return s
+
+
+def test_container_previews_respect_the_queue_bound():
+    async def scenario():
+        ex = OnePermitPerDevice()
+        listings = ContainerListings()
+        sched = Scheduler('/r', MemoryStore(), FakePool(), ex, pool_size=2, listings=listings)
+        s = container_session(ex, listings)
+        sched.register(s)
+        await sched._pull()
+        assert len(sched._previews) + len(sched._queue) <= 4 * 2 + 256
+    asyncio.run(scenario())
+
+
+def test_hung_preview_lookup_frees_its_slot(monkeypatch):
+    monkeypatch.setattr(scheduler_mod, 'IO_STUCK_AFTER_S', 0.05)
+
+    async def scenario():
+        ex = OnePermitPerDevice()
+        listings = ContainerListings(hang=True)
+        sched = Scheduler('/r', MemoryStore(), FakePool(), ex, pool_size=2, listings=listings)
+        s = container_session(ex, listings)
+        sched.register(s)
+        await sched._pull()
+        sched._dispatch_previews()
+        assert sched._previews_running > 0
+        await asyncio.sleep(0.3)
+        return sched._previews_running, s
+    running, s = asyncio.run(scenario())
+    assert running == 0 and len(s._queued) < 256
+
+
+def test_container_count_waits_for_its_children():
+    async def scenario():
+        ex = OnePermitPerDevice()
+        ex.try_acquire = lambda dev: (lambda: None)
+        sources = [LISTING.source('/r', 1), LISTING.source('/r', 2)]
+        listings = ContainerListings(sources)
+        sched = Scheduler('/r', MemoryStore(), PreviewPool(), ex, pool_size=4, listings=listings)
+        s = container_session(ex, listings)
+        sched.register(s)
+        await sched._gather_children(s, s.want.stream, 0, sources)
+        before = [(i, sub, rec.fmt) for i, sub, _, rec in s._ready]
+        sched._dispatch()
+        await asyncio.sleep(0.2)
+        after = [(i, sub, rec.fmt) for i, sub, _, rec in s._ready]
+        return before, after
+    before, after = asyncio.run(scenario())
+    assert before == []
+    assert sorted(after[:2]) == [(0, 1, 0), (0, 2, 0)] and after[2] == (0, 0, 4)

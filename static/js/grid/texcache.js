@@ -63,7 +63,7 @@ export class TexCache {
     this.dirtyMax = this.dataRows - 1;
     this.layersChanged = true;
     /** @type {PendingTile[]} */ this.pending = [];
-    this.pendingMark = TIERS.map(() => new Uint8Array(n));
+    this.pendingMark = TIERS.map(() => new Uint8Array(this.total));
     this.orderedFor = NaN;
   }
 
@@ -165,7 +165,7 @@ export class TexCache {
   process(budgetMs, center, win0, win1) {
     if (!this.pending.length) return 0;
     if (this.orderedFor !== center) {
-      this.pending.sort((a, b) => Math.abs(b.index - center) - Math.abs(a.index - center));
+      this.pending.sort((a, b) => Math.abs(this.owner(b.index) - center) - Math.abs(this.owner(a.index) - center));
       this.orderedFor = center;
     }
     const deadline = performance.now() + budgetMs;

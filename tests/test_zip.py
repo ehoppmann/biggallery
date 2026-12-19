@@ -17,7 +17,7 @@ WS_URL = f'ws://127.0.0.1:{TEST_PORT}/ws'
 
 
 def tree_of(root, name):
-    return {k: [(n, kind) for n, kind, _ in v] for k, v in vfs.zip_tree(str(root), (name,))[2].items()}
+    return {k: [(n, kind) for n, kind, _ in v] for k, v in vfs.zip_tree(str(root), (name,)).folders.items()}
 
 
 def test_tree_has_implicit_dirs_and_drops_unsafe_members(tree):
@@ -30,10 +30,8 @@ def test_tree_has_implicit_dirs_and_drops_unsafe_members(tree):
 
 
 def member(root, archive, name):
-    dev, _, tree = vfs.zip_tree(str(root), (archive,))
-    parts = tuple(name.split('/'))
-    m = next(m for n, _, m in tree[parts[:-1]] if n == parts[-1])
-    return vfs.ZipSource(dev, str(root), (archive,), m)
+    archive_tree = vfs.zip_tree(str(root), (archive,))
+    return vfs.ZipSource(archive_tree.dev, str(root), (archive,), archive_tree.members[name])
 
 
 def test_member_reads_are_verified(tree, tmp_path):
@@ -156,3 +154,50 @@ def test_preview_listing_rescans_when_the_folder_changes(tmp_path):
         return first, again, changed
     first, again, changed = asyncio.run(scenario())
     assert again is first and changed.names == ['a.jpg', 'b.jpg']
+
+
+def test_unexpected_zipfile_errors_become_source_errors(tmp_path, monkeypatch):
+    (tmp_path / 'v.zip').write_bytes(b'PK\x05\x06' + b'\0' * 18)
+
+    def boom(*args, **kwargs):
+        raise NotImplementedError('zip file version 9.9')
+    monkeypatch.setattr(zipfile, 'ZipFile', boom)
+    with pytest.raises(vfs.SourceError):
+        vfs.zip_tree(str(tmp_path), ('v.zip',))
+
+
+def test_member_errors_carry_their_validator(tree):
+    src = member(tree, 'odd.zip', 'encrypted.jpg')
+    error = thumbs.make_thumbs(ThumbJob(src, 64))
+    assert error.validator == (src.member.crc, src.member.usize)
+
+
+def test_member_head_uses_the_directory_size(tree, client_for):
+    client = client_for(tree)
+    top = client.get('/api/list').json()
+    flat_loc = client.get(f'/api/open?loc={top["loc"]}&gen={top["gen"]}&index=2').json()['loc']
+    flat = client.get(f'/api/list?loc={flat_loc}').json()
+    i = [e[0] for e in flat['entries']].index('f_3.jpg')
+    head = client.head(f'/api/file?loc={flat_loc}&gen={flat["gen"]}&index={i}')
+    with zipfile.ZipFile(tree / 'flat.zip') as z:
+        assert head.status_code == 200 and head.content == b''
+        assert head.headers['content-length'] == str(z.getinfo('f_3.jpg').file_size)
+
+
+def test_viewed_listing_is_not_evicted_by_previews(tmp_path):
+    root = tmp_path / 'r'
+    for d in range(12):
+        (root / f'd{d}').mkdir(parents=True)
+        for i in range(300):
+            (root / f'd{d}' / f'{i}.jpg').write_bytes(b'x')
+
+    async def scenario():
+        pinned = set()
+        svc = ListingService(vfs.canonical_root(str(root)), Executors(), 1, lambda *a: None,
+                             pinned=lambda: pinned, memory_bytes=200_000)
+        top = await svc.get(svc.root_id)
+        pinned.add(top.loc_id)
+        for d in range(12):
+            await svc.preview_sources(svc.child(svc.root_id, top.gen, d))
+        return svc.peek(top.loc_id)
+    assert asyncio.run(scenario()) is not None

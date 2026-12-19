@@ -124,7 +124,7 @@ class Components:
         self.pool = WorkerPool(settings.workers)
         self.cache = Cache(os.path.join(settings.cache_dir, 'cache.sqlite'), settings.cache_max)
         self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify,
-                                       cache=self.cache)
+                                       cache=self.cache, pinned=self.listings_in_use)
         self.tiles = TileStore(self.cache)
         self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers,
                                    listings=self.listings)
@@ -145,6 +145,14 @@ class Components:
         await self.pool.close()
         self.executors.shutdown()
         self.cache.close()
+
+    def listings_in_use(self):
+        """Return the ids of listings a connected browser is viewing (kept in memory).
+
+        :rtype: set
+        """
+        ids = {s.viewing for s in self.scheduler.sessions}
+        return ids | {s.want.stream[0] for s in self.scheduler.sessions if s.want is not None}
 
     def notify(self, loc_id, msg):
         """Send ``msg`` to every session viewing ``loc_id``.
@@ -273,15 +281,33 @@ async def _member_response(c, request, src):
     if request.headers.get('if-none-match') == etag:
         return Response(status_code=304, headers=headers)
     try:
-        data = await c.executors.run_io(src.dev, vfs.read_member, src)
+        reader = await c.executors.run_io(src.dev, vfs.MemberReader, src)
+        head = await c.executors.run_io(src.dev, reader.read, 64 * 1024)
     except DeviceDown:
         return Response(status_code=503, headers={'retry-after': '5'})
     except vfs.SourceError:
         return Response(status_code=422)
     except OSError:
         return Response(status_code=404)
-    body = b'' if request.method == 'HEAD' else data
-    return Response(body, media_type=vfs.media_type(data[:16]), headers={**headers, 'content-length': str(len(data))})
+    headers = {**headers, 'content-length': str(src.member.usize)}
+    media_type = vfs.media_type(head[:16])
+    if request.method == 'HEAD':
+        await c.executors.run_io(src.dev, reader.close)
+        return Response(status_code=200, media_type=media_type, headers=headers)
+
+    async def body():
+        try:
+            chunk = head
+            while chunk:
+                yield chunk
+                chunk = await c.executors.run_io(src.dev, reader.read, FILE_CHUNK_BYTES)
+        except (DeviceDown, vfs.SourceError):
+            pass
+        finally:
+            c.executors.run_soon(reader.close)
+
+    return StreamingResponse(body(), media_type=media_type, headers=headers,
+                             background=BackgroundTask(c.executors.run_soon, reader.close))
 
 
 async def api_recheck(request):

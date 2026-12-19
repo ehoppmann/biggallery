@@ -1,6 +1,6 @@
 """Performance suite: runs the plan's measurements against the fixtures from ``make fixture``.
 
-Usage: python -m tools.perf FIXTURES [--headed] [--browser chromium|firefox] [--count 100000]
+Usage: python -m tools.perf FIXTURES [--headed] [--browser chromium|firefox]
 
 Starts a real server (fresh cache in a temp directory) and drives the browser at the primary display size
 (2560x1440 CSS px at 2x). Headless runs are useful for regressions, but frame timings are only representative
@@ -136,8 +136,9 @@ def run_a100k(p, browser_name, headed, root, results):
         results['A warm fit-all fully textured (s, target < 5)'] = _timed(page, PAINTED, 300, _cell(fit=True))
         stats = server.stats()
         results['A loop lag p99 (ms, target < 25)'] = stats['loop_lag'].get('p99_ms')
-        results['A wasted results / dispatched jobs'] = (f'{stats["scheduler"]["wasted_results"]} / '
-                                                         f'{stats["scheduler"]["dispatched"]}')
+        scheduler = stats['scheduler']
+        results['A jobs finished after leaving the window / dispatched'] = (
+            f'{scheduler["wasted_results"]} / {scheduler["dispatched"]}')
         results['A cache size / cap (MB)'] = f'{stats["tiles"]["db_bytes"] / 1e6:.0f} / {server.cache_max / 1e6:.0f}'
         browser.close()
 

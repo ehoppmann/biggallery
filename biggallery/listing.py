@@ -57,7 +57,7 @@ class Listing:
         self.gen = content_hash(entries_json)
         head = json.dumps({'loc': loc_id, 'gen': self.gen, 'crumbs': crumbs}, separators=(',', ':')).encode()
         self.body = head[:-1] + b',"entries":' + entries_json + b'}'
-        self.nbytes = len(self.body) * 3 + 100 * len(ordered)
+        self.nbytes = len(self.body) * 3 + (100 if self.members is None else 260) * len(ordered)
 
     def __len__(self):
         return len(self.names)
@@ -67,9 +67,11 @@ class Listing:
 
         :rtype: dict
         """
-        members = self.members or [None] * len(self.names)
-        return {'dev': self.dev, 'validator': self.validator,
-                'entries': [[n, k, m] for n, k, m in zip(self.names, self.kinds, members)]}
+        if self.members is None:
+            entries = [[n, k] for n, k in zip(self.names, self.kinds)]
+        else:
+            entries = [[n, k, m] for n, k, m in zip(self.names, self.kinds, self.members)]
+        return {'dev': self.dev, 'validator': self.validator, 'entries': entries}
 
     def is_image(self, index):
         """Return whether item ``index`` is an image.
@@ -116,13 +118,15 @@ class ListingService:
     :param int root_dev: ``st_dev`` of the root directory
     :param notify: ``notify(loc_id, message)`` callback for change and scan-progress notifications
     :param cache: optional :class:`biggallery.cache.Cache` persisting listings across runs
+    :param pinned: optional callable returning the ids of listings in use (never evicted from memory)
     :param int memory_bytes: soft cap for listings kept in memory
     """
 
-    def __init__(self, root, executors, root_dev, notify, cache=None, memory_bytes=LISTING_MEMORY_BYTES):
+    def __init__(self, root, executors, root_dev, notify, cache=None, pinned=None, memory_bytes=LISTING_MEMORY_BYTES):
         self.root = root
         self._ex = executors
         self._store = cache
+        self._pinned = pinned or set
         self._root_dev = root_dev
         self._notify = notify
         self._memory_bytes = memory_bytes
@@ -217,6 +221,17 @@ class ListingService:
                 return listing
         return await self._start_scan(loc_id)
 
+    async def preview_sources(self, loc_id):
+        """Return the sources of the first four images directly inside a container (its tile's previews).
+
+        :param str loc_id: a registered location id
+        :return: up to four image sources, in listing order
+        :rtype: list
+        """
+        child = await self.get_preview(loc_id)
+        first = child.n_containers
+        return [child.source(self.root, i) for i in range(first, min(len(child), first + 4))]
+
     def _validator(self, loc):
         fd = vfs.open_below(self.root, loc.rel, directory=loc.inner is None)
         try:
@@ -295,19 +310,19 @@ class ListingService:
             if loc.inner is None:
                 dev, mtime_ns, entries = vfs.scan_dir(self.root, loc.rel, progress)
                 return Listing(loc_id, loc, dev, entries, crumbs, validator=(mtime_ns,))
-            dev, validator, tree = vfs.zip_tree(self.root, loc.rel)
-            if loc.inner not in tree:
+            archive = vfs.zip_tree(self.root, loc.rel)
+            if loc.inner not in archive.folders:
                 raise FileNotFoundError(f'no folder {"/".join(loc.inner)} in the archive')
-            return Listing(loc_id, loc, dev, tree[loc.inner], crumbs, validator=validator)
+            return Listing(loc_id, loc, archive.dev, archive.folders[loc.inner], crumbs, validator=archive.validator)
 
         listing = await self._ex.run_io(self._dev_hint(loc), scan)
         previous = self._cache.get(loc_id)
         self._put(listing)
-        if previous is None or previous.gen != listing.gen:
+        if previous is None or (previous.gen, previous.validator) != (listing.gen, listing.validator):
             if self._store is not None:
                 self._store.put_listing(loc_id, listing.payload())
-            if previous is not None:
-                self._notify(loc_id, {'t': 'listing_changed', 'loc': loc_id, 'gen': listing.gen})
+        if previous is not None and previous.gen != listing.gen:
+            self._notify(loc_id, {'t': 'listing_changed', 'loc': loc_id, 'gen': listing.gen})
         return listing
 
     def _put(self, listing):
@@ -316,6 +331,10 @@ class ListingService:
             self._cached_bytes -= old.nbytes
         self._cache[listing.loc_id] = listing
         self._cached_bytes += listing.nbytes
-        while self._cached_bytes > self._memory_bytes and len(self._cache) > 1:
-            _, evicted = self._cache.popitem(last=False)
-            self._cached_bytes -= evicted.nbytes
+        if self._cached_bytes <= self._memory_bytes:
+            return
+        pinned = self._pinned() | {listing.loc_id}
+        for loc_id in [k for k in self._cache if k not in pinned]:
+            if self._cached_bytes <= self._memory_bytes:
+                break
+            self._cached_bytes -= self._cache.pop(loc_id).nbytes

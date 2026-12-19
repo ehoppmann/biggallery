@@ -135,7 +135,14 @@ class Executors:
 
         :param int fd: file descriptor
         """
-        future = self._io.submit(os.close, fd)
+        self.run_soon(os.close, fd)
+
+    def run_soon(self, fn, *args):
+        """Run a quick filesystem call on the io pool without waiting for it or gating it (cleanup work).
+
+        :param fn: callable to run
+        """
+        future = self._io.submit(fn, *args)
         future.add_done_callback(lambda f: f.exception())
 
     def stats(self):

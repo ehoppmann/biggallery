@@ -17,7 +17,7 @@ import zlib
 from typing import NamedTuple
 
 from biggallery.config import (ARCHIVE_EXTS, IMAGE_EXTS, JPEG_EXTS, JUNK_NAMES, MAX_MEMBER_BYTES, SCAN_PROGRESS_EVERY,
-                               ZIP_MEMO_ENTRIES)
+                               ZIP_MEMO_MEMBERS)
 
 KIND_DIR = 'd'
 KIND_ZIP = 'z'
@@ -243,12 +243,14 @@ def validators(sources):
     :rtype: list
     """
     out = []
+    archives = {}
     for src in sources:
         try:
             if isinstance(src, ZipSource):
-                parts = tuple(src.member.name.rstrip('/').split('/'))
-                entries = zip_tree(src.root, src.rel)[2].get(parts[:-1], [])
-                member = next((m for name, _, m in entries if name == parts[-1] and m is not None), None)
+                if src.rel not in archives:
+                    archives[src.rel] = {}
+                    archives[src.rel] = zip_tree(src.root, src.rel).members
+                member = archives[src.rel].get(src.member.name)
                 out.append(None if member is None else (member.crc, member.usize))
             else:
                 out.append(validator_of(src))
@@ -307,7 +309,7 @@ def _member_path(name):
 
 def _parse_zip(fd):
     tree = collections.defaultdict(dict)
-    with zipfile.ZipFile(os.fdopen(os.dup(fd), 'rb')) as archive:
+    with os.fdopen(os.dup(fd), 'rb') as fp, zipfile.ZipFile(fp) as archive:
         infos = archive.infolist()
     for info in infos:
         parts = _member_path(info.filename)
@@ -327,10 +329,21 @@ def _parse_zip(fd):
                         info.CRC, info.flag_bits)
         tree[tuple(parts[:-1])].setdefault(parts[-1], (kind, member))
     tree.setdefault((), {})
-    return {d: [(name, kind, member) for name, (kind, member) in entries.items()] for d, entries in tree.items()}
+    folders = {d: [(name, kind, member) for name, (kind, member) in entries.items()] for d, entries in tree.items()}
+    return folders, {m.name: m for entries in folders.values() for _, _, m in entries if m is not None}
+
+
+class ZipTree(NamedTuple):
+    """A parsed archive: entries per folder, and members by name."""
+
+    dev: int
+    validator: tuple
+    folders: dict
+    members: dict
 
 
 _zip_memo = collections.OrderedDict()
+_zip_memo_members = 0
 _zip_lock = threading.Lock()
 
 
@@ -339,62 +352,131 @@ def zip_tree(root, rel):
 
     :param str root: canonical root
     :param tuple rel: archive path below the root
-    :return: ``(st_dev, (size, mtime_ns), {dir_parts: [(name, kind, Member | None), ...]})``
-    :rtype: tuple
+    :return: the parsed archive
+    :rtype: ZipTree
+    :raises SourceError: if the file is not a readable zip archive
     """
+    global _zip_memo_members
     fd = open_below(root, rel, directory=False)
     try:
         st = os.fstat(fd)
         identity = (abs_path(root, rel), st.st_size, st.st_mtime_ns)
         with _zip_lock:
-            tree = _zip_memo.get(identity)
-            if tree is not None:
+            parsed = _zip_memo.get(identity)
+            if parsed is not None:
                 _zip_memo.move_to_end(identity)
-        if tree is None:
+        if parsed is None:
             try:
-                tree = _parse_zip(fd)
-            except (zipfile.BadZipFile, zipfile.LargeZipFile, EOFError, ValueError) as exc:
+                parsed = _parse_zip(fd)
+            except OSError:
+                raise
+            except Exception as exc:  # zipfile raises many types (BadZipFile, NotImplementedError, ...)
                 raise SourceError(f'not a readable zip archive: {exc}') from exc
             with _zip_lock:
-                _zip_memo[identity] = tree
-                while len(_zip_memo) > ZIP_MEMO_ENTRIES:
-                    _zip_memo.popitem(last=False)
-        return st.st_dev, (st.st_size, st.st_mtime_ns), tree
+                _zip_memo[identity] = parsed
+                _zip_memo_members += len(parsed[1])
+                while _zip_memo_members > ZIP_MEMO_MEMBERS and len(_zip_memo) > 1:
+                    _zip_memo_members -= len(_zip_memo.popitem(last=False)[1][1])
+        return ZipTree(st.st_dev, (st.st_size, st.st_mtime_ns), *parsed)
     finally:
         os.close(fd)
 
 
+class MemberReader:
+    """Reads a zip member in chunks (stored or deflated), verifying its size and CRC at the end.
+
+    :param ZipSource src: the member
+    :raises SourceError: for encrypted, unsupported, oversized or misplaced members, or a bad local header
+    """
+
+    def __init__(self, src):
+        m = src.member
+        if m.flags & 1:
+            raise SourceError('encrypted zip member')
+        if m.method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+            raise SourceError(f'unsupported zip compression method {m.method}')
+        if m.usize > MAX_MEMBER_BYTES or m.csize > MAX_MEMBER_BYTES or m.offset < 0:
+            raise SourceError('zip member too large or misplaced')
+        self._member = m
+        self._fd = open_below(src.root, src.rel, directory=False)
+        try:
+            header = os.pread(self._fd, 30, m.offset)
+            if len(header) < 30 or header[:4] != b'PK\x03\x04':
+                raise SourceError('bad zip local header')
+            name_len, extra_len = struct.unpack_from('<HH', header, 26)
+        except BaseException:
+            self.close()
+            raise
+        self._pos = m.offset + 30 + name_len + extra_len
+        self._left = m.csize
+        self._inflate = zlib.decompressobj(-15) if m.method == zipfile.ZIP_DEFLATED else None
+        self._crc = 0
+        self._out = 0
+        self._done = False
+
+    def read(self, size):
+        """Return the next chunk of uncompressed data (b'' at the end).
+
+        :param int size: compressed bytes to read at most
+        :return: data
+        :rtype: bytes
+        :raises SourceError: if the data is truncated, corrupt, or fails the size/CRC check
+        """
+        if self._fd is None or self._done:
+            self.close()
+            return b''
+        raw = b''
+        if self._left:
+            raw = os.pread(self._fd, min(size, self._left), self._pos)
+            if not raw:
+                raise SourceError('truncated zip member')
+            self._pos += len(raw)
+            self._left -= len(raw)
+        try:
+            data = raw if self._inflate is None else self._inflate.decompress(raw, self._member.usize - self._out + 1)
+            if not self._left and self._inflate is not None:
+                data += self._inflate.flush()
+        except zlib.error as exc:
+            raise SourceError(f'corrupt zip member: {exc}') from exc
+        self._out += len(data)
+        self._crc = zlib.crc32(data, self._crc)
+        self._done = not self._left
+        if self._out > self._member.usize:
+            raise SourceError('zip member is larger than its directory entry says')
+        if self._done and (self._out, self._crc) != (self._member.usize, self._member.crc):
+            raise SourceError('zip member fails its size or CRC check')
+        return data
+
+    def close(self):
+        """Release the archive's descriptor."""
+        fd, self._fd = self._fd, None
+        if fd is not None:
+            os.close(fd)
+
+
 def read_member(src):
-    """Read and verify a zip member's bytes (stored or deflated).
+    """Read and verify a whole zip member.
 
     :param ZipSource src: the member
     :return: the uncompressed data
     :rtype: bytes
     :raises SourceError: for encrypted, unsupported, oversized or corrupt members
     """
-    m = src.member
-    if m.flags & 1:
-        raise SourceError('encrypted zip member')
-    if m.method not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
-        raise SourceError(f'unsupported zip compression method {m.method}')
-    if m.usize > MAX_MEMBER_BYTES or m.csize > MAX_MEMBER_BYTES:
-        raise SourceError('zip member too large')
-    fd = open_below(src.root, src.rel, directory=False)
+    reader = MemberReader(src)
     try:
-        header = os.pread(fd, 30, m.offset)
-        if len(header) < 30 or header[:4] != b'PK\x03\x04':
-            raise SourceError('bad zip local header')
-        name_len, extra_len = struct.unpack_from('<HH', header, 26)
-        data = os.pread(fd, m.csize, m.offset + 30 + name_len + extra_len)
+        chunks = []
+        while chunk := reader.read(1 << 20):
+            chunks.append(chunk)
+        return b''.join(chunks)
     finally:
-        os.close(fd)
-    if len(data) != m.csize:
-        raise SourceError('truncated zip member')
-    if m.method == zipfile.ZIP_DEFLATED:
-        try:
-            data = zlib.decompressobj(-15).decompress(data, m.usize + 1)
-        except zlib.error as exc:
-            raise SourceError(f'corrupt zip member: {exc}') from exc
-    if len(data) != m.usize or zlib.crc32(data) != m.crc:
-        raise SourceError('zip member fails its size or CRC check')
-    return data
+        reader.close()
+
+
+def source_name(src):
+    """Return the file name of a source (the member's base name for zip members).
+
+    :param src: a FileSource or ZipSource
+    :return: the name
+    :rtype: str
+    """
+    return src.member.name.rsplit('/', 1)[-1] if isinstance(src, ZipSource) else src.rel[-1]
