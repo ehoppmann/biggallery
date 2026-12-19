@@ -237,4 +237,3 @@ class WorkerPool:
     def _call(self, fn, *args):
         with contextlib.suppress(RuntimeError):
             self._loop.call_soon_threadsafe(fn, *args)
-

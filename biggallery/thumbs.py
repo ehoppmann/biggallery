@@ -4,14 +4,18 @@ import os
 import pyvips
 
 from biggallery import vfs
-from biggallery.config import EXIF_MAX_TIER, RAW_STORAGE_MAX_TIER, TIERS
-from biggallery.jobs import (ERR_DECODE, ERR_IO, FMT_RAW, FMT_WEBP, SOURCE_EXIF, JobError, ThumbJob, ThumbResult,
+from biggallery.config import EXIF_MAX_TIER, MAX_SOURCE_PIXELS, RAW_STORAGE_MAX_TIER, TIERS
+from biggallery.jobs import (ERR_DECODE, ERR_IO, FMT_RAW, FMT_WEBP, ORIGIN_EXIF, JobError, ThumbJob, ThumbResult,
                              Tile)
 from biggallery.utils import jpeg_info
+
 
 _ASPECT_TOLERANCE = 0.02
 _BAR_MEAN = 24
 _BAR_MAX = 96
+_BAR_DEVIATION = 8
+_MAX_PREVIEW_PIXELS = 1024 * 1024
+
 
 def _to_srgb_rgba(img):
     if img.get_typeof('icc-profile-data'):
@@ -57,7 +61,11 @@ def tiles_from_image(img, max_tier):
 
 
 def _is_bar(region):
-    return region.avg() < _BAR_MEAN and region.max() < _BAR_MAX
+    return region.avg() < _BAR_MEAN and region.max() < _BAR_MAX and region.deviate() < _BAR_DEVIATION
+
+
+def _letterboxed(img, bars, inside):
+    return all(_is_bar(img.crop(*b)) for b in bars) and not _is_bar(img.crop(*inside))
 
 
 def fix_preview_aspect(img, width, height):
@@ -78,30 +86,34 @@ def fix_preview_aspect(img, width, height):
     if target > tw / th:
         ch = max(1, round(tw / target))
         bar = (th - ch) // 2
-        if bar and _is_bar(img.crop(0, 0, tw, bar)) and _is_bar(img.crop(0, th - bar, tw, bar)):
+        if bar and ch > 2 and _letterboxed(img, [(0, 0, tw, bar), (0, th - bar, tw, bar)], (0, bar + 1, tw, 1)):
             return img.crop(0, (th - ch) // 2, tw, ch)
         return img.resize(1, vscale=ch / th)
     cw = max(1, round(th * target))
     bar = (tw - cw) // 2
-    if bar and _is_bar(img.crop(0, 0, bar, th)) and _is_bar(img.crop(tw - bar, 0, bar, th)):
+    if bar and cw > 2 and _letterboxed(img, [(0, 0, bar, th), (tw - bar, 0, bar, th)], (bar + 1, 0, 1, th)):
         return img.crop((tw - cw) // 2, 0, cw, th)
     return img.resize(cw / tw, vscale=1)
 
 
 def _exif_preview(fd):
-    info = jpeg_info(lambda offset, size: os.pread(fd, size, offset))
-    if not info or not info['thumbnail'] or not info['width'] or not info['height']:
-        return None
+    """Return the EXIF preview oriented and at the full image's aspect, or None (any problem -> full decode)."""
     try:
-        img = pyvips.Image.new_from_buffer(info['thumbnail'], '').copy_memory()
-    except pyvips.Error:
+        info = jpeg_info(lambda offset, size: os.pread(fd, size, offset))
+        thumb = info and info['thumbnail']
+        if not thumb or thumb[:2] != b'\xff\xd8' or not info['width'] or not info['height']:
+            return None
+        img = pyvips.Image.jpegload_buffer(thumb)
+        if img.width * img.height > _MAX_PREVIEW_PIXELS:
+            return None
+        img = fix_preview_aspect(img.copy_memory(), info['width'], info['height'])
+        if info['orientation'] != 1:
+            img = img.copy()
+            img.set_type(pyvips.GValue.gint_type, 'orientation', info['orientation'])
+            img = img.autorot()
+        return _to_srgb_rgba(img)
+    except (pyvips.Error, OSError):
         return None
-    img = fix_preview_aspect(img, info['width'], info['height'])
-    if info['orientation'] != 1:
-        img = img.copy()
-        img.set_type(pyvips.GValue.gint_type, 'orientation', info['orientation'])
-        img = img.autorot()
-    return img
 
 
 def make_thumbs(job):
@@ -124,10 +136,14 @@ def make_thumbs(job):
         if job.exif_only or job.max_tier <= EXIF_MAX_TIER:
             preview = _exif_preview(fd)
             if preview is not None:
-                tier = min(job.max_tier, EXIF_MAX_TIER)
-                return ThumbResult(validator, tiles_from_image(_to_srgb_rgba(preview), tier), SOURCE_EXIF)
+                tiles = tiles_from_image(preview, min(job.max_tier, EXIF_MAX_TIER))
+                return ThumbResult(validator, tiles, ORIGIN_EXIF)
             if job.exif_only:
-                return ThumbResult(validator, [], SOURCE_EXIF)
+                return ThumbResult(validator, [], ORIGIN_EXIF)
+        header = pyvips.Image.new_from_source(pyvips.Source.new_from_descriptor(fd), '', access='sequential')
+        if header.width * header.height > MAX_SOURCE_PIXELS:
+            return JobError(ERR_DECODE, f'{header.width}x{header.height} exceeds the pixel limit', validator)
+        os.lseek(fd, 0, os.SEEK_SET)
         source = pyvips.Source.new_from_descriptor(fd)
         img = pyvips.Image.thumbnail_source(source, job.max_tier, height=job.max_tier, size='down')
         img = _to_srgb_rgba(img.copy_memory())

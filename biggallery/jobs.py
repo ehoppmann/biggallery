@@ -39,8 +39,8 @@ class JobError(NamedTuple):
         return self.kind != ERR_DECODE
 
 
-SOURCE_FULL = 'full'
-SOURCE_EXIF = 'exif'
+ORIGIN_FULL = 'full'
+ORIGIN_EXIF = 'exif'
 
 
 class ThumbJob(NamedTuple):
@@ -58,9 +58,9 @@ class ThumbJob(NamedTuple):
 class ThumbResult(NamedTuple):
     """Tiles for every tier <= the requested one, largest first, with the source's validator.
 
-    ``source`` says whether the pixels came from the full image or the EXIF preview.
+    ``origin`` says whether the pixels came from the full image or the EXIF preview.
     """
 
     validator: tuple
     tiles: list
-    source: str = SOURCE_FULL
+    origin: str = ORIGIN_FULL

@@ -11,7 +11,7 @@ import os
 import stat
 from typing import NamedTuple
 
-from biggallery.config import ARCHIVE_EXTS, IMAGE_EXTS, JUNK_NAMES
+from biggallery.config import ARCHIVE_EXTS, IMAGE_EXTS, JPEG_EXTS, JUNK_NAMES
 
 KIND_DIR = 'd'
 KIND_ZIP = 'z'
@@ -147,6 +147,15 @@ def classify(name, is_dir):
     if ext in ARCHIVE_EXTS:
         return KIND_ZIP
     return None
+
+
+def is_jpeg(name):
+    """Return whether ``name`` has a JPEG extension.
+
+    :param str name: file name
+    :rtype: bool
+    """
+    return os.path.splitext(name)[1].lower() in JPEG_EXTS
 
 
 def scan_dir(root, rel):

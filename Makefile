@@ -23,6 +23,10 @@ test:  ## run unit, API and WebSocket tests
 	"$(PY)" -m pytest -q tests --ignore=tests/e2e
 .PHONY:test
 
+lint:  ## check Python style (PEP 8, 120 columns)
+	"$(PY)" -m flake8 --max-line-length 120 biggallery tests tools
+.PHONY:lint
+
 e2e:  ## run browser end-to-end tests in Chromium + Firefox (HEADED=1 to watch)
 	"$(PY)" -m pytest -q tests/e2e --browser chromium --browser firefox $(if $(HEADED),--headed,)
 .PHONY:e2e

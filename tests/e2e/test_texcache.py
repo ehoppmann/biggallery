@@ -63,3 +63,24 @@ def test_only_target_tier_evicts(app_page):
       return [c.stats().byTier, c.has(33, 128), c.has(34, 512), acks.length];''')
     by_tier, has_fallback, has_target, n_acks = result
     assert by_tier == {'512': 2} and not has_fallback and n_acks == 1
+
+
+def test_previews_keep_flowing_while_scrolling(app_page):
+    placed = run(app_page, '''
+      const acks = [], c = make(4);
+      const n = 100000, perWindow = 720;
+      c.reset(n); c.setTarget(256);
+      let placed = 0;
+      for (let w = 0; w < 30; w++) {
+        const w0 = w * perWindow, w1 = w0 + perWindow;
+        c.setView(w0, w1, w0, w1);
+        const f = frame(1, perWindow, acks);
+        for (let i = w0; i < w1; i++) c.enqueue(tile(i, 64, f));
+        c.process(1000, (w0 + w1) >> 1, w0, w1);
+        for (let i = w0; i < w1; i++) if (c.data[i * 4] !== m.NONE) placed++;
+        const g = frame(1, 64, acks);
+        for (let i = w0; i < w0 + 64; i++) c.enqueue(tile(i, 256, g));
+        c.process(1000, (w0 + w1) >> 1, w0, w1);
+      }
+      return placed;''')
+    assert placed == 30 * 720

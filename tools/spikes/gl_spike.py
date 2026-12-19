@@ -1,4 +1,7 @@
-"""Spike (python -m tools.spikes.gl_spike): run gl_spike.html headed in Chromium and Firefox at 2560x1440 @2x and print the measurements."""
+"""Spike: run gl_spike.html in Chromium and Firefox at 2560x1440 @2x and print the measurements.
+
+Usage: python -m tools.spikes.gl_spike [--headless]
+"""
 import argparse
 import json
 import pathlib

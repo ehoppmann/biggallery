@@ -124,24 +124,19 @@ _STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD8)})
 
 
 def _tiff_ifd(tiff, offset, bo):
-    """Yield (tag, type, count, value_field_offset) for one IFD, stopping at the first out-of-range entry."""
+    # Return ([(tag, type, count, value_field_offset)], next_ifd_offset), stopping at the first entry out of range.
     if offset + 2 > len(tiff):
-        return
+        return [], 0
     count = struct.unpack_from(f'{bo}H', tiff, offset)[0]
+    entries = []
     for i in range(min(count, 512)):
         entry = offset + 2 + 12 * i
         if entry + 12 > len(tiff):
-            return
+            return entries, 0
         tag, typ, n = struct.unpack_from(f'{bo}HHI', tiff, entry)
-        yield tag, typ, n, entry + 8
-
-
-def _next_ifd(tiff, offset, bo):
-    if offset + 2 > len(tiff):
-        return 0
-    count = struct.unpack_from(f'{bo}H', tiff, offset)[0]
+        entries.append((tag, typ, n, entry + 8))
     pos = offset + 2 + 12 * count
-    return struct.unpack_from(f'{bo}I', tiff, pos)[0] if pos + 4 <= len(tiff) else 0
+    return entries, struct.unpack_from(f'{bo}I', tiff, pos)[0] if pos + 4 <= len(tiff) else 0
 
 
 def parse_exif(tiff):
@@ -158,13 +153,13 @@ def parse_exif(tiff):
         return 1, None, None
     ifd0 = struct.unpack_from(f'{bo}I', tiff, 4)[0]
     orientation = 1
-    for tag, typ, n, value in _tiff_ifd(tiff, ifd0, bo):
+    entries, ifd1 = _tiff_ifd(tiff, ifd0, bo)
+    for tag, typ, n, value in entries:
         if tag == 0x0112 and typ == 3 and n == 1:
             orientation = struct.unpack_from(f'{bo}H', tiff, value)[0]
     thumb_offset = thumb_length = None
-    ifd1 = _next_ifd(tiff, ifd0, bo)
     if ifd1:
-        for tag, typ, n, value in _tiff_ifd(tiff, ifd1, bo):
+        for tag, typ, n, value in _tiff_ifd(tiff, ifd1, bo)[0]:
             if tag in (0x0201, 0x0202) and typ in (3, 4) and n == 1:
                 number = struct.unpack_from(f'{bo}I' if typ == 4 else f'{bo}H', tiff, value)[0]
                 if tag == 0x0201:
@@ -186,7 +181,7 @@ def jpeg_info(read):
     """
     if read(0, 2) != b'\xff\xd8':
         return None
-    pos, orientation, thumbnail = 2, 1, None
+    pos, orientation, thumbnail, seen_exif = 2, 1, None, False
     for _ in range(256):
         head = read(pos, 4)
         if len(head) < 2 or head[0] != 0xFF:
@@ -203,12 +198,12 @@ def jpeg_info(read):
         length = struct.unpack_from('>H', head, 2)[0]
         if length < 2:
             return None
-        if marker == 0xE1 and thumbnail is None:
+        if marker == 0xE1 and not seen_exif and read(pos + 4, 6) == b'Exif\0\0':
+            seen_exif = True
             data = read(pos + 4, length - 2)
-            if data[:6] == b'Exif\0\0':
-                orientation, offset, size = parse_exif(data[6:])
-                if offset is not None:
-                    thumbnail = data[6 + offset:6 + offset + size]
+            orientation, offset, size = parse_exif(data[6:])
+            if offset is not None:
+                thumbnail = data[6 + offset:6 + offset + size]
         elif marker in _SOF_MARKERS:
             frame = read(pos + 4, 5)
             if len(frame) < 5:

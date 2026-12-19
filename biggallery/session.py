@@ -73,6 +73,7 @@ class Session:
         self._send_lock = asyncio.Lock()
         self._event = asyncio.Event()
         self.want = None
+        self.fresh = False
         self.viewing = None
         self.closed = False
         self.credits = CREDIT_BYTES
@@ -118,6 +119,7 @@ class Session:
         self.want = Want(want_id, stream, listing, visible, window, center, seq)
         candidates = bitmap_indices(missing, win[0], window[0], window[1])
         self._order = (i for i in center_out_sorted(candidates, center) if self._needs(i))
+        self.fresh = True
         self._on_room()
         return True
 
@@ -145,6 +147,7 @@ class Session:
         :return: indices; each is marked queued until offered or released
         :rtype: list[int]
         """
+        self.fresh = False
         out = []
         for index in self._order:
             self._queued.add(index)

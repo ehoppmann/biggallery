@@ -5,6 +5,7 @@ import os
 TIERS = (8, 16, 32, 64, 128, 256, 512)
 RAW_STORAGE_MAX_TIER = 32
 EXIF_MAX_TIER = 64
+MAX_SOURCE_PIXELS = 300_000_000
 
 JPEG_EXTS = frozenset({'.jpg', '.jpeg', '.jpe', '.jfif'})
 IMAGE_EXTS = JPEG_EXTS | {'.png', '.gif', '.webp', '.avif'}

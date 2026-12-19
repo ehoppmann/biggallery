@@ -185,3 +185,82 @@ def test_cold_jpeg_gets_a_preview_tile_first():
         assert tiers == [64, 256]
         assert pool.jobs[0].exif_only and not pool.jobs[1].exif_only
     asyncio.run(scenario())
+
+
+def test_preview_frames_keep_the_index_queued():
+    async def scenario():
+        sent = []
+        cpu = SlowCpu()
+        cpu.gate.set()
+        s = make_session(cpu, sent)
+        assert want(s, 1, 256, (0, 8), (0, 8))
+        picked = s.next_misses(8)
+        for i in picked:
+            s.offer(s.want.stream, i, TILE, tier=64)
+        task = asyncio.ensure_future(s.run_sender())
+        await asyncio.sleep(0.05)
+        assert sent and decode_frame(sent[0])[2] == 64
+        assert s._queued == set(picked) and s._sent_seq == {}
+        assert s.next_misses(8) == []
+        s.close()
+        await task
+    asyncio.run(scenario())
+
+
+class ScriptedPool:
+    def __init__(self, preview_result):
+        self.preview_result = preview_result
+        self.jobs = []
+
+    async def run(self, job):
+        self.jobs.append(job)
+        await asyncio.sleep(0.01)
+        if job.exif_only:
+            return self.preview_result
+        return ThumbResult((1, 1), [Tile(job.max_tier, 2, 2, b'\0' * 16, FMT_RAW, b'\0' * 16)])
+
+
+def run_cold(pool, store=None):
+    async def scenario():
+        ex = OnePermitPerDevice()
+        ex.try_acquire = lambda dev: (lambda: None)
+        sched = Scheduler('/r', store or TileStore(1 << 20), pool, ex, pool_size=4)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 256, (0, 1), (0, 1))
+        await sched._pull()
+        sched._dispatch()
+        await asyncio.sleep(0.2)
+        return [item[1] for item in s._ready]
+    return asyncio.run(scenario())
+
+
+def test_failed_or_missing_preview_still_completes_the_index():
+    from biggallery.jobs import ERR_DECODE, JobError
+    assert run_cold(ScriptedPool(ThumbResult((1, 1), [], 'exif'))) == [256]
+    assert run_cold(ScriptedPool(JobError(ERR_DECODE, 'bad'))) == [256]
+
+
+def test_cached_preview_is_offered_without_a_preview_job():
+    store = TileStore(1 << 20)
+    store.put('/r/0.jpg', (1, 1), [Tile(64, 2, 2, b'\0' * 16, FMT_RAW, b'\0' * 16)], 'exif')
+    pool = ScriptedPool(None)
+    assert run_cold(pool, store) == [64, 256]
+    assert [j.exif_only for j in pool.jobs] == [False]
+
+
+def test_fresh_want_bypasses_a_full_queue():
+    async def scenario():
+        ex = OnePermitPerDevice(saturated={7})
+        sched = Scheduler('/r', TileStore(1 << 20), FakePool(), ex, pool_size=1)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 64, (0, 8), (0, 400))
+        await sched._pull()
+        assert sched._queue_full()
+        before = {j.key[0] for j in sched._queue}
+        assert want(s, 2, 64, (392, 400), (0, 400))
+        await sched._pull()
+        after = {j.key[0] for j in sched._queue}
+        assert '/r/396.jpg' in after - before
+    asyncio.run(scenario())

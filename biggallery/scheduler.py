@@ -12,13 +12,12 @@ cold camera images is covered within a fraction of a second while the full-quali
 import asyncio
 import contextlib
 import logging
-import os
 
 from biggallery import vfs
-from biggallery.config import EXIF_MAX_TIER, JPEG_EXTS
+from biggallery.config import EXIF_MAX_TIER
 from biggallery.executors import DeviceDown
 from biggallery.jobs import ERR_CRASH, ERR_IO, FMT_RAW, JobError, ThumbJob, ThumbResult
-from biggallery.tiles import ERROR_RECORD, FMT_ERROR, Record
+from biggallery.tiles import ERROR_RECORD, Record
 
 log = logging.getLogger(__name__)
 _LOOKUP_BATCH = 256
@@ -132,10 +131,12 @@ class Scheduler:
 
     async def _pull(self):
         progress = True
-        while progress and not self._queue_full():
+        while progress:
             progress = False
             for session in list(self.sessions):
-                if not session.has_room() or self._queue_full():
+                # A new want always gets one batch looked up, so the newly visible screen is queued (and
+                # ranked first) even while older look-ahead work still fills the queue.
+                if not session.has_room() or (self._queue_full() and not session.fresh):
                     continue
                 want = session.want
                 indices = session.next_misses(_LOOKUP_BATCH)
@@ -153,8 +154,8 @@ class Scheduler:
         lookup_keys = keys + [(name, EXIF_MAX_TIER) for name in names] if previews else keys
         records = await self._ex.run_cpu(self._tiles.lookup, lookup_keys)
         self.lookups += len(keys)
-        for k, (index, src, key) in enumerate(zip(indices, sources, keys)):
-            record = records[k]
+        cached_previews = records[len(keys):] if previews else [None] * len(keys)
+        for index, src, key, record, preview in zip(indices, sources, keys, records, cached_previews):
             if record is not None:
                 self.hits += 1
                 session.offer(stream, index, record)
@@ -162,12 +163,10 @@ class Scheduler:
             if self._tiles.recently_failed(key[0]):
                 session.release(stream, index)
                 continue
-            if previews:
-                preview = records[len(keys) + k]
-                if preview is not None and preview.fmt != FMT_ERROR:
-                    session.offer(stream, index, preview, tier=EXIF_MAX_TIER)
-                elif os.path.splitext(src.rel[-1])[1].lower() in JPEG_EXTS:
-                    self._job((key[0], 'preview'), src, EXIF_MAX_TIER, True).add_waiter(session, stream, index)
+            if preview is not None:
+                session.offer(stream, index, preview, tier=EXIF_MAX_TIER)
+            elif previews and vfs.is_jpeg(src.rel[-1]):
+                self._job((key[0], 'preview'), src, EXIF_MAX_TIER, True).add_waiter(session, stream, index)
             self._job(key, src, tier, False).add_waiter(session, stream, index)
 
     def _job(self, key, source, tier, preview):
@@ -229,7 +228,7 @@ class Scheduler:
             self._deliver_preview(job, result)
             return
         if isinstance(result, ThumbResult):
-            self._tiles.put(job.key[0], result.validator, result.tiles, result.source)
+            self._tiles.put(job.key[0], result.validator, result.tiles, result.origin)
             by_tier = {t.tier: t for t in result.tiles}
             for session, stream, index in job.waiters:
                 tile = by_tier[stream[2]]
@@ -251,7 +250,7 @@ class Scheduler:
         # failures and files without a preview are simply left to it.
         if not isinstance(result, ThumbResult) or not result.tiles:
             return
-        self._tiles.put(job.key[0], result.validator, result.tiles, result.source)
+        self._tiles.put(job.key[0], result.validator, result.tiles, result.origin)
         tile = next(t for t in result.tiles if t.tier == EXIF_MAX_TIER)
         record = Record(tile.width, tile.height, FMT_RAW, tile.rgba)
         for session, stream, index in job.waiters:

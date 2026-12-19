@@ -1,11 +1,10 @@
-import os
 import struct
 
 import pyvips
 import pytest
 
 from biggallery import thumbs, vfs
-from biggallery.jobs import SOURCE_EXIF, SOURCE_FULL, ThumbJob, Tile
+from biggallery.jobs import ORIGIN_EXIF, ORIGIN_FULL, ThumbJob, Tile
 from biggallery.tiles import TileStore
 from biggallery.utils import jpeg_info, parse_exif
 from tools.fixturelib import build_exif_app1, camera_jpeg, exif_thumbnail, insert_app1
@@ -54,7 +53,7 @@ def test_exif_tiles_match_the_full_image(tmp_path, orientation, stretch):
     src = write(tmp_path, 'cam.jpg', camera_jpeg(orientation, stretch, size=(1200, 800)))
     quick = thumbs.make_thumbs(ThumbJob(src, 64))
     full = thumbs.make_thumbs(ThumbJob(src, 128))
-    assert quick.source == SOURCE_EXIF and full.source == SOURCE_FULL
+    assert quick.origin == ORIGIN_EXIF and full.origin == ORIGIN_FULL
     a = quick.tiles[0]
     b = next(t for t in full.tiles if t.tier == 64)
     assert (a.width, a.height) == (b.width, b.height)
@@ -63,18 +62,49 @@ def test_exif_tiles_match_the_full_image(tmp_path, orientation, stretch):
 
 def test_no_preview_falls_back_or_returns_nothing(tmp_path):
     src = write(tmp_path, 'plain.jpg', camera_jpeg(None, with_exif=False, size=(600, 400)))
-    assert thumbs.make_thumbs(ThumbJob(src, 64)).source == SOURCE_FULL
+    assert thumbs.make_thumbs(ThumbJob(src, 64)).origin == ORIGIN_FULL
     empty = thumbs.make_thumbs(ThumbJob(src, 64, exif_only=True))
-    assert empty.tiles == [] and empty.source == SOURCE_EXIF
+    assert empty.tiles == [] and empty.origin == ORIGIN_EXIF
 
 
 def test_exif_never_replaces_full():
     store = TileStore(1 << 20)
     full = Tile(64, 4, 4, b'F' * 64, 0, b'F' * 64)
     exif = Tile(64, 4, 4, b'E' * 64, 0, b'E' * 64)
-    store.put('k', (1, 1), [full], SOURCE_FULL)
-    store.put('k', (1, 1), [exif], SOURCE_EXIF)
+    store.put('k', (1, 1), [full], ORIGIN_FULL)
+    store.put('k', (1, 1), [exif], ORIGIN_EXIF)
     assert store.lookup([('k', 64)])[0].data == b'F' * 64
-    store.put('j', (1, 1), [exif], SOURCE_EXIF)
-    store.put('j', (1, 1), [full], SOURCE_FULL)
+    store.put('j', (1, 1), [exif], ORIGIN_EXIF)
+    store.put('j', (1, 1), [full], ORIGIN_FULL)
     assert store.lookup([('j', 64)])[0].data == b'F' * 64
+
+
+def bomb_jpeg(tmp_path, thumb):
+    base = (pyvips.Image.black(300, 200, bands=3) + 70).cast('uchar').jpegsave_buffer()
+    return write(tmp_path, 'bomb.jpg', insert_app1(base, build_exif_app1(1, thumb)))
+
+
+def huge_sof(jpeg):
+    sof = jpeg.index(b'\xff\xc0')
+    return jpeg[:sof + 5] + struct.pack('>HH', 20000, 20000) + jpeg[sof + 9:]
+
+
+@pytest.mark.parametrize('kind', ['svg', 'huge-jpeg'])
+def test_hostile_previews_fall_back_to_the_full_image(tmp_path, kind):
+    import time
+    if kind == 'svg':
+        thumb = b'<svg xmlns="http://www.w3.org/2000/svg" width="100000" height="100000"/>'
+    else:
+        thumb = huge_sof((pyvips.Image.black(16, 16, bands=3)).cast('uchar').jpegsave_buffer())[:400]
+    src = bomb_jpeg(tmp_path, thumb)
+    t0 = time.perf_counter()
+    result = thumbs.make_thumbs(ThumbJob(src, 64))
+    assert time.perf_counter() - t0 < 2
+    assert result.origin == ORIGIN_FULL and result.tiles[0].width == 64
+
+
+def test_oversized_source_is_refused(tmp_path):
+    big = huge_sof((pyvips.Image.black(16, 16, bands=3)).cast('uchar').jpegsave_buffer())
+    src = write(tmp_path, 'huge.jpg', big)
+    result = thumbs.make_thumbs(ThumbJob(src, 128))
+    assert isinstance(result, thumbs.JobError) and result.kind == thumbs.ERR_DECODE

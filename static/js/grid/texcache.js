@@ -10,6 +10,8 @@ import { TIERS } from './layout.js';
 
 export const ATLAS = 2048;
 export const DATA_WIDTH = 1024;
+/** Tier of the quick EXIF previews shown while full-quality tiles of a larger target tier are made. */
+export const PREVIEW_TIER = 64;
 export const NONE = 0xffff;
 export const BROKEN = 0xfffe;
 
@@ -162,12 +164,13 @@ export class TexCache {
     /** @type {Uint16Array} */ (this.slotW[layer])[slot] = tile.w;
     /** @type {Uint16Array} */ (this.slotH[layer])[slot] = tile.h;
     this.itemSlot[t][tile.index] = ref;
+    if (tile.tier === this.target && this.target > PREVIEW_TIER) this.freeSlot(TIERS.indexOf(PREVIEW_TIER), tile.index);
     this.refresh(tile.index);
   }
 
   /**
-   * Allocate a slot of `tier`; returns (layer << 16 | slot) or -1. Only target-tier tiles may evict others;
-   * a fallback-tier tile with no free space is dropped.
+   * Allocate a slot of `tier`; returns (layer << 16 | slot) or -1. Only target-tier tiles may evict other
+   * tiers; tiles of other tiers (e.g. previews) only reuse their own tier's slots outside the window.
    * @param {number} tier
    * @returns {number}
    */
@@ -184,13 +187,30 @@ export class TexCache {
           return (l << 16) | /** @type {Int32Array} */ (this.freeStack[l])[--this.freeTop[l]];
         }
       }
-      if (tier !== this.target) break;
+      if (tier !== this.target) {
+        if (attempt === 0 && this.evictOutside(tier)) continue;
+        break;
+      }
       if (attempt === 0 && this.evictLayer(tier, true)) continue;
       if (attempt <= 1 && this.evictOutside(tier)) continue;
       if (attempt <= 2 && this.evictLayer(tier, false)) continue;
       break;
     }
     return -1;
+  }
+
+  /**
+   * Free the slot item `index` holds at tier position `t`, if any (the caller refreshes the item).
+   * @param {number} t index into TIERS
+   * @param {number} index
+   */
+  freeSlot(t, index) {
+    const ref = this.itemSlot[t][index];
+    if (ref < 0) return;
+    const layer = ref >>> 16, slot = ref & 0xffff;
+    /** @type {Int32Array} */ (this.slotOwner[layer])[slot] = -1;
+    /** @type {Int32Array} */ (this.freeStack[layer])[this.freeTop[layer]++] = slot;
+    this.itemSlot[t][index] = -1;
   }
 
   /**
@@ -218,8 +238,9 @@ export class TexCache {
    */
   evictLayer(tier, onlyUndrawn) {
     let best = -1;
+    const reserved = this.target > PREVIEW_TIER ? this.layerTier.indexOf(PREVIEW_TIER) : -1;
     for (let l = 0; l < this.depth; l++) {
-      if (this.layerTier[l] < 0 || this.layerTier[l] === tier) continue;
+      if (this.layerTier[l] < 0 || this.layerTier[l] === tier || l === reserved) continue;
       if (onlyUndrawn && this.layerDrawn[l] >= this.frameNo) continue;
       if (best < 0 || this.layerDrawn[l] < this.layerDrawn[best]) best = l;
     }
@@ -283,14 +304,7 @@ export class TexCache {
    * @param {number} index
    */
   invalidate(index) {
-    for (let t = 0; t < TIERS.length; t++) {
-      const ref = this.itemSlot[t][index];
-      if (ref < 0) continue;
-      const layer = ref >>> 16, slot = ref & 0xffff;
-      /** @type {Int32Array} */ (this.slotOwner[layer])[slot] = -1;
-      /** @type {Int32Array} */ (this.freeStack[layer])[this.freeTop[layer]++] = slot;
-      this.itemSlot[t][index] = -1;
-    }
+    for (let t = 0; t < TIERS.length; t++) this.freeSlot(t, index);
     this.broken[index] = 0;
     this.refresh(index);
   }
