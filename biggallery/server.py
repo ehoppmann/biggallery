@@ -6,13 +6,14 @@ import os
 import time
 
 from starlette.applications import Starlette
-from starlette.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
+from starlette.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from starlette.routing import Mount, Route, WebSocketRoute
 from starlette.staticfiles import StaticFiles
 from starlette.websockets import WebSocketDisconnect
 
 from biggallery.cache import Cache
-from biggallery.config import IO_PERMITS_PER_DEVICE, PROTOCOL_VERSION
+from biggallery.config import FILE_CHUNK_BYTES, IO_PERMITS_PER_DEVICE, PROTOCOL_VERSION
 from biggallery import vfs
 from biggallery.executors import DeviceDown, Executors
 from biggallery.listing import ListingService, StaleListing
@@ -195,6 +196,69 @@ async def api_open(request):
     return JSONResponse({'loc': child})
 
 
+class _Descriptor:
+    """An open file descriptor that is closed exactly once (by the body or by the response's background task)."""
+
+    def __init__(self, fd):
+        self.fd = fd
+
+    def close(self):
+        """Close the descriptor if it is still open."""
+        fd, self.fd = self.fd, None
+        if fd is not None:
+            os.close(fd)
+
+
+def _open_original(src):
+    fd = vfs.open_source(src)
+    try:
+        st = os.fstat(fd)
+        return fd, st.st_size, st.st_mtime_ns, os.pread(fd, 16, 0)
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+async def api_file(request):
+    """Stream an original image: ``?loc=<id>&gen=<gen>&index=<i>``."""
+    c = _components(request)
+    try:
+        index = int(request.query_params['index'])
+        src = c.listings.item_source(request.query_params['loc'], request.query_params['gen'], index)
+    except StaleListing:
+        return Response(status_code=409)
+    except (KeyError, ValueError, LookupError):
+        return Response(status_code=400)
+    try:
+        fd, size, mtime_ns, head = await c.executors.run_io(src.dev, _open_original, src)
+    except DeviceDown:
+        return Response(status_code=503, headers={'retry-after': '5'})
+    except OSError:
+        return Response(status_code=404)
+    descriptor = _Descriptor(fd)
+    etag = f'"{size}-{mtime_ns}"'
+    if request.headers.get('if-none-match') == etag:
+        descriptor.close()
+        return Response(status_code=304, headers={'etag': etag})
+
+    async def body():
+        try:
+            offset = 0
+            while offset < size and descriptor.fd is not None:
+                chunk = await c.executors.run_io(src.dev, os.pread, descriptor.fd, min(FILE_CHUNK_BYTES, size - offset),
+                                                 offset)
+                if not chunk:
+                    break
+                offset += len(chunk)
+                yield chunk
+        finally:
+            descriptor.close()
+
+    return StreamingResponse(body(), media_type=vfs.media_type(head), background=BackgroundTask(descriptor.close),
+                             headers={'content-length': str(size), 'etag': etag,
+                                      'cache-control': 'private, max-age=86400'})
+
+
 async def api_recheck(request):
     """Re-check a folder (``POST ?loc=<id>&gen=<gen>``): forget cached errors, rescan, re-validate tiles."""
     c = _components(request)
@@ -282,6 +346,7 @@ def create_app(settings, port=0):
         Route('/', index_page),
         Route('/api/list', api_list),
         Route('/api/open', api_open),
+        Route('/api/file', api_file),
         Route('/api/recheck', api_recheck, methods=['POST']),
         Route('/api/stats', api_stats),
         WebSocketRoute('/ws', ws_endpoint),

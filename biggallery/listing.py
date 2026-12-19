@@ -169,6 +169,19 @@ class ListingService:
             raise LookupError('zip archives are not supported yet')
         return self.register(vfs.Location(listing.loc.rel + (listing.names[index],)))
 
+    def item_source(self, loc_id, gen, index):
+        """Return the source of image ``index`` in listing ``loc_id`` at generation ``gen``.
+
+        :param str loc_id: location id
+        :param str gen: generation the client saw
+        :param int index: item index
+        :rtype: vfs.FileSource
+        """
+        listing = self._current(loc_id, gen)
+        if not 0 <= index < len(listing) or not listing.is_image(index):
+            raise LookupError('not an image')
+        return listing.source(self.root, index)
+
     def _current(self, loc_id, gen):
         listing = self._cache.get(loc_id)
         if listing is None or listing.gen != gen:

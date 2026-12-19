@@ -208,6 +208,25 @@ def validators(sources):
     return out
 
 
+def media_type(head):
+    """Return the image MIME type indicated by a file's first bytes (application/octet-stream if unknown).
+
+    :param bytes head: at least the first 12 bytes
+    :rtype: str
+    """
+    if head.startswith(b'\xff\xd8\xff'):
+        return 'image/jpeg'
+    if head.startswith(b'\x89PNG\r\n\x1a\n'):
+        return 'image/png'
+    if head[:6] in (b'GIF87a', b'GIF89a'):
+        return 'image/gif'
+    if head[:4] == b'RIFF' and head[8:12] == b'WEBP':
+        return 'image/webp'
+    if head[4:8] == b'ftyp' and head[8:12] in (b'avif', b'avis'):
+        return 'image/avif'
+    return 'application/octet-stream'
+
+
 def open_source(src):
     """Open a file source for reading without following symlinks.
 

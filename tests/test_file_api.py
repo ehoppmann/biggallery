@@ -1,0 +1,63 @@
+import os
+import shutil
+
+import pytest
+
+from biggallery.executors import DeviceDown
+
+
+@pytest.fixture
+def app_tree(tmp_path, tree):
+    root = tmp_path / 'copy'
+    shutil.copytree(tree, root, symlinks=True)
+    return root
+
+
+def image_index(listing, name):
+    return [e[0] for e in listing['entries']].index(name)
+
+
+def test_streams_the_original_with_headers(app_tree, client_for):
+    client = client_for(app_tree)
+    listing = client.get('/api/list').json()
+    for name, mime in (('top_1.jpg', 'image/jpeg'), ('pic.webp', 'image/webp'), ('pic.avif', 'image/avif'),
+                       ('anim.gif', 'image/gif')):
+        i = image_index(listing, name)
+        resp = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}')
+        assert resp.status_code == 200 and resp.headers['content-type'] == mime
+        assert resp.content == (app_tree / name).read_bytes()
+        assert resp.headers['content-length'] == str(len(resp.content))
+        assert resp.headers['x-content-type-options'] == 'nosniff'
+        again = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}',
+                           headers={'if-none-match': resp.headers['etag']})
+        assert again.status_code == 304
+
+
+def test_rejects_stale_generations_and_non_images(app_tree, client_for):
+    client = client_for(app_tree)
+    listing = client.get('/api/list').json()
+    i = image_index(listing, 'top_1.jpg')
+    assert client.get(f'/api/file?loc={listing["loc"]}&gen=stale&index={i}').status_code == 409
+    assert client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index=0').status_code == 400
+    assert client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index=x').status_code == 400
+
+
+def test_file_swapped_for_a_symlink_is_not_followed(app_tree, client_for):
+    client = client_for(app_tree)
+    listing = client.get('/api/list').json()
+    i = image_index(listing, 'top_2.jpg')
+    os.remove(app_tree / 'top_2.jpg')
+    os.symlink('/etc/hosts', app_tree / 'top_2.jpg')
+    assert client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}').status_code == 404
+
+
+def test_device_down_is_503(app_tree, client_for, monkeypatch):
+    client = client_for(app_tree)
+    listing = client.get('/api/list').json()
+    i = image_index(listing, 'top_1.jpg')
+
+    async def down(*args):
+        raise DeviceDown('share not responding')
+    monkeypatch.setattr(client.app.state.components.executors, 'run_io', down)
+    resp = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}')
+    assert resp.status_code == 503 and resp.headers['retry-after']
