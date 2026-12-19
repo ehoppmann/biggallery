@@ -1,0 +1,138 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>gl spike</title>
+<style>html,body{margin:0;height:100%;background:#1b1f27}canvas{display:block;width:100vw;height:100vh}</style></head>
+<body><canvas id="c"></canvas>
+<script>
+'use strict';
+const ATLAS = 2048;
+const VS = `#version 300 es
+precision highp float; precision highp int; precision highp usampler2D;
+uniform usampler2D uData; uniform int uFirst; uniform int uCols; uniform int uTopRow;
+uniform float uRowOffset; uniform vec2 uPitch; uniform float uImg; uniform vec2 uView;
+uniform float uLayerSlot[32];
+out vec3 vUV; flat out int vHas;
+void main() {
+  int idx = uFirst + gl_InstanceID;
+  uvec4 d = texelFetch(uData, ivec2(idx & 1023, idx >> 10), 0);
+  int r = idx / uCols; int c = idx - r * uCols;
+  vec2 corner = vec2(float(gl_VertexID & 1), float(gl_VertexID >> 1));
+  vec2 cell = vec2(float(c) * uPitch.x, float(r - uTopRow) * uPitch.y + uRowOffset);
+  vHas = d.x == 65535u ? 0 : 1;
+  vec2 wh = vHas == 1 ? vec2(d.zw) : vec2(1.0);
+  vec2 size = wh * (uImg / max(wh.x, wh.y));
+  vec2 pos = cell + (vec2(uImg) - size) * 0.5 + corner * size;
+  gl_Position = vec4(pos.x / uView.x * 2.0 - 1.0, 1.0 - pos.y / uView.y * 2.0, 0.0, 1.0);
+  vUV = vec3(0.0);
+  if (vHas == 1) {
+    float slot = uLayerSlot[int(d.x)];
+    int per = int(${ATLAS}.0 / slot);
+    vec2 s = vec2(float(int(d.y) % per), float(int(d.y) / per)) * slot;
+    vUV = vec3((s + corner * wh) / ${ATLAS}.0, float(d.x));
+  }
+}`;
+const FS = `#version 300 es
+precision highp float; precision highp sampler2DArray;
+uniform sampler2DArray uTex; in vec3 vUV; flat in int vHas; out vec4 o;
+void main() { o = vHas == 1 ? texture(uTex, vUV) : vec4(0.25, 0.27, 0.32, 1.0); }`;
+
+function compile(gl) {
+  const p = gl.createProgram();
+  for (const [t, s] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
+    const sh = gl.createShader(t); gl.shaderSource(sh, s); gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+    gl.attachShader(p, sh);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  return p;
+}
+const now = () => performance.now();
+const frame = () => new Promise(r => requestAnimationFrame(r));
+
+async function run() {
+  const out = { dpr: devicePixelRatio, ua: navigator.userAgent };
+  const canvas = document.getElementById('c');
+  canvas.width = innerWidth * devicePixelRatio; canvas.height = innerHeight * devicePixelRatio;
+  const gl = canvas.getContext('webgl2', { antialias: false, alpha: false });
+  out.maxLayers = gl.getParameter(gl.MAX_ARRAY_TEXTURE_LAYERS);
+  out.maxTex = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  // 1. allocation, probing 32 -> 16 -> 8
+  let tex, depth = 0;
+  for (const d of [32, 16, 8]) {
+    tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D_ARRAY, tex);
+    gl.texStorage3D(gl.TEXTURE_2D_ARRAY, 1, gl.RGBA8, ATLAS, ATLAS, d);
+    const err = gl.getError();
+    if (err === gl.NO_ERROR && !gl.isContextLost()) { depth = d; break; }
+    gl.deleteTexture(tex);
+  }
+  out.depth = depth;
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+  let t0 = now();
+  const zero = new Uint8Array(ATLAS * 256 * 4);
+  for (let l = 0; l < depth; l++) for (let y = 0; y < ATLAS; y += 256)
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, l, ATLAS, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, zero);
+  gl.finish(); out.touchAllMs = now() - t0; out.lostAfterTouch = gl.isContextLost();
+  // 2. strip uploads: 100k tier-16 tiles, 128 per 2048x16 strip
+  const strip = new Uint8Array(ATLAS * 16 * 4);
+  for (let i = 0; i < strip.length; i++) strip[i] = i & 255;
+  t0 = now();
+  const strips = Math.ceil(100000 / 128);
+  for (let s = 0; s < strips; s++) {
+    const layer = Math.floor(s / 128) % depth, y = (s % 128) * 16;
+    gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, layer, ATLAS, 16, 1, gl.RGBA, gl.UNSIGNED_BYTE, strip);
+  }
+  gl.finish(); out.strips16 = { calls: strips, ms: now() - t0 };
+  // 3. per-slot uploads
+  for (const [tier, n] of [[64, 3000], [128, 1000], [256, 300], [512, 100]]) {
+    const px = new Uint8Array(tier * tier * 4).fill(200);
+    const per = ATLAS / tier;
+    t0 = now();
+    for (let i = 0; i < n; i++) {
+      const slot = i % (per * per), layer = (8 + Math.floor(i / (per * per))) % depth;
+      gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, (slot % per) * tier, Math.floor(slot / per) * tier, layer,
+        tier, tier, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
+    }
+    gl.finish(); out[`slot${tier}`] = { n, ms: now() - t0, usPerCall: (now() - t0) * 1000 / n };
+  }
+  // 4. draw 100k instances, scrolling by uniform
+  const N = 100000, rows = Math.ceil(N / 1024);
+  const data = new Uint16Array(1024 * rows * 4);
+  for (let i = 0; i < N; i++) {
+    data[i * 4] = i % 7 === 0 ? 65535 : i % depth; data[i * 4 + 1] = i % 16384;
+    data[i * 4 + 2] = 16; data[i * 4 + 3] = 12;
+  }
+  const dtex = gl.createTexture(); gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, dtex);
+  gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16UI, 1024, rows);
+  gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 1024, rows, gl.RGBA_INTEGER, gl.UNSIGNED_SHORT, data);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+  const prog = compile(gl); gl.useProgram(prog);
+  const U = n => gl.getUniformLocation(prog, n);
+  gl.uniform1i(U('uData'), 1); gl.uniform1i(U('uTex'), 0);
+  gl.uniform1fv(U('uLayerSlot'), new Float32Array(32).fill(16));
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  const vw = innerWidth, vh = innerHeight;
+  // fit-all: cell so that N fit on screen
+  const cell = Math.floor(Math.sqrt(vw * vh / N) * 100) / 100;
+  const cols = Math.floor(vw / cell);
+  gl.uniform1i(U('uCols'), cols); gl.uniform2f(U('uPitch'), cell, cell); gl.uniform1f(U('uImg'), cell * 0.9);
+  gl.uniform2f(U('uView'), vw, vh); gl.uniform1i(U('uFirst'), 0);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+  const times = [];
+  let prev = await frame();
+  for (let f = 0; f < 120; f++) {
+    gl.uniform1i(U('uTopRow'), f % 3); gl.uniform1f(U('uRowOffset'), -(f % 7));
+    gl.clearColor(0.1, 0.12, 0.15, 1); gl.clear(gl.COLOR_BUFFER_BIT);
+    const c0 = now();
+    gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, N);
+    const ts = await frame(); times.push(ts - prev); prev = ts;
+  }
+  times.sort((a, b) => a - b);
+  out.draw100k = { cell, cols, p50: times[60], p95: times[114], max: times[119] };
+  out.glError = gl.getError(); out.lost = gl.isContextLost();
+  return out;
+}
+window.spike = run;
+</script></body></html>
