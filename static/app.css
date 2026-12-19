@@ -1,0 +1,49 @@
+:root {
+  --bg: #1b1f27;
+  --panel: #20252e;
+  --line: #2c323d;
+  --text: #dfe3ea;
+  --muted: #8b93a1;
+  --accent: #4a90e2;
+  --hover: #283040;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; height: 100%; background: var(--bg); color: var(--text);
+  font: 13px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+body { display: flex; flex-direction: column; overflow: hidden; }
+header { display: flex; align-items: center; gap: 16px; height: 44px; padding: 0 16px; flex: none;
+  border-bottom: 1px solid var(--line); }
+.brand { color: var(--accent); font-weight: 700; font-size: 18px; }
+#crumbs { display: flex; flex-wrap: nowrap; overflow: hidden; gap: 4px; min-width: 0; flex: 1; }
+#crumbs a { color: var(--text); text-decoration: none; padding: 2px 6px; border-radius: 4px; white-space: nowrap;
+  overflow: hidden; text-overflow: ellipsis; max-width: 240px; cursor: pointer; }
+#crumbs a:hover { background: var(--hover); }
+#crumbs .sep { color: var(--muted); }
+#status { color: var(--muted); white-space: nowrap; }
+main { flex: 1; display: flex; min-height: 0; }
+#sidebar { width: 300px; flex: none; border-right: 1px solid var(--line); background: var(--panel); position: relative; }
+.list-scroller { position: absolute; inset: 0; overflow-y: auto; }
+.list-rows { position: relative; }
+.row { position: absolute; left: 0; right: 0; height: 28px; display: flex; align-items: center; gap: 8px;
+  padding: 0 12px; cursor: pointer; white-space: nowrap; overflow: hidden; }
+.row:hover { background: var(--hover); }
+.row .name { overflow: hidden; text-overflow: ellipsis; }
+.row .icon { flex: none; width: 16px; height: 12px; border-radius: 2px; background: #58adf0; }
+.row.zip .icon { background: #d9a441; }
+.row.up .icon { background: none; }
+#right { flex: 1; display: flex; flex-direction: column; min-width: 0; position: relative; }
+#grid { flex: 1; position: relative; min-height: 0; }
+.grid-scroller { position: absolute; inset: 0; overflow-y: auto; overflow-x: hidden; }
+.grid-sticky { position: sticky; top: 0; height: 100%; overflow: hidden; }
+.grid-sticky canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; cursor: pointer; }
+.labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
+.label { position: absolute; left: 0; top: 0; font-size: 12px; line-height: 18px; text-align: center;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); will-change: transform; }
+#viewer { position: absolute; inset: 0 0 40px 0; background: #111418; display: flex; align-items: center;
+  justify-content: center; }
+#viewer[hidden] { display: none; }
+#viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
+footer { height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
+  border-top: 1px solid var(--line); color: var(--muted); }
+footer input { width: 240px; accent-color: var(--accent); }

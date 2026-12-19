@@ -1,0 +1,141 @@
+import asyncio
+import base64
+import json
+
+import pytest
+from starlette.websockets import WebSocketDisconnect
+
+from biggallery import protocol
+from biggallery.config import CREDIT_BYTES
+from conftest import ORIGIN, TEST_PORT
+
+WS_URL = f'ws://127.0.0.1:{TEST_PORT}/ws'
+
+
+def decode_frame(buf):
+    _, _, want_id, seq, tier, count = protocol.HEADER.unpack_from(buf)
+    off, records = protocol.HEADER.size, []
+    for _ in range(count):
+        index, sub, kind, w, h, n = protocol.RECORD.unpack_from(buf, off)
+        off += protocol.RECORD.size
+        records.append((index, kind, w, h, buf[off:off + n]))
+        off += n
+    return want_id, seq, tier, records
+
+
+def all_missing(n):
+    return base64.b64encode(b'\xff' * ((n + 7) // 8)).decode()
+
+
+def test_rejects_foreign_host_and_cross_site(tree, client_for):
+    client = client_for(tree)
+    assert client.get('/api/list', headers={'host': 'evil.example:8765'}).status_code == 421
+    assert client.get('/api/list', headers={'sec-fetch-site': 'cross-site'}).status_code == 403
+    assert client.get('/api/list', headers={'sec-fetch-site': 'same-site'}).status_code == 403
+    assert client.get('/api/list', headers={'sec-fetch-site': 'same-origin'}).status_code == 200
+    with pytest.raises(WebSocketDisconnect):
+        with client.websocket_connect(WS_URL, headers={'origin': 'http://evil.example'}) as ws:
+            ws.receive_text()
+
+
+def test_security_headers_and_listing(tree, client_for):
+    client = client_for(tree)
+    resp = client.get('/api/list?loc=root')
+    assert resp.status_code == 200
+    assert resp.headers['x-content-type-options'] == 'nosniff'
+    assert resp.headers['cross-origin-resource-policy'] == 'same-origin'
+    assert "default-src 'self'" in resp.headers['content-security-policy']
+    body = resp.json()
+    names = [e[0] for e in body['entries']]
+    assert names[:2] == ['albums', 'comic.cbz'] and 'top_10.jpg' in names and '.hidden' not in names
+    assert client.get('/api/list?loc=root', headers={'if-none-match': resp.headers['etag']}).status_code == 304
+    assert client.get('/api/list?loc=' + 'f' * 32).status_code == 404
+
+
+def test_open_child_and_stale_gen(tree, client_for):
+    client = client_for(tree)
+    root = client.get('/api/list').json()
+    child = client.get(f'/api/open?loc={root["loc"]}&gen={root["gen"]}&index=0').json()['loc']
+    sub = client.get(f'/api/list?loc={child}').json()
+    assert [c[0] for c in sub['crumbs']][-1] == 'albums'
+    assert client.get(f'/api/open?loc={root["loc"]}&gen=stale&index=0').status_code == 409
+    images = [i for i, e in enumerate(root['entries']) if e[1] == 'i']
+    assert client.get(f'/api/open?loc={root["loc"]}&gen={root["gen"]}&index={images[0]}').status_code == 400
+
+
+def test_websocket_streams_every_visible_image(tree, client_for):
+    client = client_for(tree)
+    listing = client.get('/api/list').json()
+    n = len(listing['entries'])
+    images = {i for i, e in enumerate(listing['entries']) if e[1] == 'i'}
+    with client.websocket_connect(WS_URL, headers=ORIGIN) as ws:
+        hello = json.loads(ws.receive_text())
+        assert hello['t'] == 'hello' and hello['v'] == 1
+        ws.send_text(json.dumps({'t': 'want', 'id': 1, 'loc': listing['loc'], 'gen': listing['gen'], 'tier': 64,
+                                 'cols': 10, 'visible': [0, n], 'window': [0, n], 'missing': all_missing(n),
+                                 'seq': 0}))
+        got = {}
+        while set(got) != images:
+            frame = ws.receive_bytes()
+            want_id, seq, tier, records = decode_frame(frame)
+            assert want_id == 1 and tier == 64
+            for index, kind, w, h, data in records:
+                got[index] = kind
+                if kind == protocol.REC_PIXELS:
+                    assert len(data) == w * h * 4 and max(w, h) <= 64
+            ws.send_text(json.dumps({'t': 'ack', 'bytes': len(frame)}))
+    corrupt = listing['entries'].index(['corrupt.jpg', 'i'])
+    assert got[corrupt] == protocol.REC_ERROR
+    assert sum(1 for k in got.values() if k == protocol.REC_PIXELS) == len(images) - 1
+
+
+def test_session_respects_credits():
+    from biggallery import vfs
+    from biggallery.executors import Executors
+    from biggallery.listing import Listing
+    from biggallery.session import Session
+    from biggallery.thumbs import FMT_RAW
+    from biggallery.tiles import Record
+
+    listing = Listing('L', vfs.Location(()), 1, 0, [(f'{i}.jpg', 'i') for i in range(40)], [])
+
+    class Listings:
+        def peek(self, loc_id):
+            return listing
+
+    async def scenario():
+        sent = []
+
+        async def send_bytes(b):
+            sent.append(b)
+        session = Session(Listings(), Executors(), send_bytes, None, 1.0, lambda: None)
+        assert session.on_want({'id': 1, 'loc': 'L', 'gen': listing.gen, 'tier': 512, 'cols': 4,
+                                'visible': [0, 40], 'window': [0, 40], 'missing': all_missing(40), 'seq': 0})
+        assert not session.on_want({'id': 2, 'loc': 'L', 'gen': 'nope', 'tier': 512, 'cols': 4,
+                                    'visible': [0, 4], 'window': [0, 4], 'missing': '', 'seq': 0})
+        stream = session.want.stream
+        indices = session.next_misses(100)
+        assert indices[:4] == [20, 19, 21, 18] and len(indices) == 40
+        tile = Record(512, 384, FMT_RAW, b'\0' * (512 * 384 * 4))
+        for i in indices:
+            session.offer(stream, i, tile)
+        task = asyncio.ensure_future(session.run_sender())
+        await asyncio.sleep(0.3)
+        first = sum(len(b) for b in sent)
+        assert CREDIT_BYTES <= first < CREDIT_BYTES + 2 * tile.rgba_size
+        await asyncio.sleep(0.3)
+        assert sum(len(b) for b in sent) == first
+        session.on_ack(first)
+        await asyncio.sleep(0.3)
+        assert sum(len(b) for b in sent) > first
+        session.close()
+        await asyncio.wait_for(task, 2)
+    asyncio.run(scenario())
+
+
+def test_websocket_handshake_never_negotiates_compression(tree, live_server):
+    from websockets.sync.client import connect
+    base = live_server(tree)
+    with connect(base.replace('http', 'ws') + '/ws', origin=base, compression='deflate') as ws:
+        assert 'sec-websocket-extensions' not in {k.lower() for k in ws.response.headers.keys()}
+        assert json.loads(ws.recv())['t'] == 'hello'

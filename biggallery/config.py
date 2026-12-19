@@ -1,0 +1,47 @@
+"""Constants and runtime settings."""
+import dataclasses
+import os
+
+TIERS = (8, 16, 32, 64, 128, 256, 512)
+RAW_STORAGE_MAX_TIER = 32
+EXIF_MAX_TIER = 64
+
+IMAGE_EXTS = frozenset({'.jpg', '.jpeg', '.jpe', '.jfif', '.png', '.gif', '.webp', '.avif'})
+ARCHIVE_EXTS = frozenset({'.zip', '.cbz'})
+JUNK_NAMES = frozenset({'__MACOSX', 'Thumbs.db', 'desktop.ini'})
+
+PROTOCOL_VERSION = 1
+FRAME_MAX_BYTES = 4 * 1024 * 1024
+CREDIT_BYTES = 2 * FRAME_MAX_BYTES
+READY_BUFFER_BYTES = 2 * CREDIT_BYTES
+
+JOB_DEADLINE_S = 60.0
+WORKER_NICE = 5
+IO_THREADS = 32
+CPU_THREADS = 8
+IO_PERMITS_PER_DEVICE = 8
+IO_STUCK_AFTER_S = 10.0
+TRANSIENT_ERROR_TTL_S = 60.0
+
+DEFAULT_CACHE_MAX = 10 * 1024 ** 3
+DEFAULT_LOOKAHEAD_SCREENS = 1.0
+DEFAULT_PORT = 8765
+LISTING_MEMORY_BYTES = 512 * 1024 * 1024
+
+
+@dataclasses.dataclass(frozen=True)
+class Settings:
+    """Runtime settings resolved from the command line.
+
+    :param str root: canonical absolute path of the browse root
+    :param str cache_dir: directory holding the SQLite cache
+    :param int cache_max: cache size cap in bytes
+    :param float lookahead_screens: screens of look-ahead above and below the viewport
+    :param int workers: number of thumbnail worker processes
+    """
+
+    root: str
+    cache_dir: str
+    cache_max: int = DEFAULT_CACHE_MAX
+    lookahead_screens: float = DEFAULT_LOOKAHEAD_SCREENS
+    workers: int = dataclasses.field(default_factory=lambda: os.cpu_count() or 4)

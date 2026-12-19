@@ -23,8 +23,8 @@ test:  ## run unit, API and WebSocket tests
 	"$(PY)" -m pytest -q tests --ignore=tests/e2e
 .PHONY:test
 
-e2e:  ## run browser end-to-end tests (headed Chromium + Firefox)
-	"$(PY)" -m pytest -q tests/e2e --headed --browser chromium --browser firefox
+e2e:  ## run browser end-to-end tests in Chromium + Firefox (HEADED=1 to watch)
+	"$(PY)" -m pytest -q tests/e2e --browser chromium --browser firefox $(if $(HEADED),--headed,)
 .PHONY:e2e
 
 fixture:  ## generate test fixtures under .fixtures

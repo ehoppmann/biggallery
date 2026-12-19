@@ -1,0 +1,330 @@
+// @ts-check
+/**
+ * GPU tile bookkeeping, independent of WebGL (the uploader is injected).
+ *
+ * One TEXTURE_2D_ARRAY of ATLAS x ATLAS layers; each layer holds square slots of a single tier. For every item
+ * and tier we remember which slot (if any) holds its tile, and keep a per-item data mirror that the shader
+ * reads: the best resident tile for the current target tier (layer, slot, width, height).
+ */
+import { TIERS } from './layout.js';
+
+export const ATLAS = 2048;
+export const DATA_WIDTH = 1024;
+export const NONE = 0xffff;
+export const BROKEN = 0xfffe;
+
+/**
+ * @typedef {{index: number, tier: number, w: number, h: number, pixels: Uint8Array | null, frame: FrameRef}} PendingTile
+ * @typedef {{bytes: number, remaining: number, ack: (bytes: number) => void}} FrameRef
+ * @typedef {(layer: number, x: number, y: number, w: number, h: number, pixels: Uint8Array) => void} Uploader
+ */
+
+export class TexCache {
+  /**
+   * @param {number} depth number of texture-array layers available
+   * @param {Uploader} upload copies pixels into the texture array
+   */
+  constructor(depth, upload) {
+    this.depth = depth;
+    this.upload = upload;
+    this.target = 64;
+    this.frameNo = 0;
+    this.reset(0);
+  }
+
+  /**
+   * Forget everything (new listing, or the WebGL context was lost).
+   * @param {number} n number of items in the listing
+   */
+  reset(n) {
+    this.n = n;
+    this.layerTier = new Int16Array(this.depth).fill(-1);
+    /** @type {(Int32Array | null)[]} */ this.freeStack = new Array(this.depth).fill(null);
+    this.freeTop = new Int32Array(this.depth);
+    /** @type {(Int32Array | null)[]} */ this.slotOwner = new Array(this.depth).fill(null);
+    /** @type {(Uint16Array | null)[]} */ this.slotW = new Array(this.depth).fill(null);
+    /** @type {(Uint16Array | null)[]} */ this.slotH = new Array(this.depth).fill(null);
+    this.layerDrawn = new Float64Array(this.depth).fill(-1);
+    this.itemSlot = TIERS.map(() => new Int32Array(n).fill(-1));
+    this.broken = new Uint8Array(n);
+    this.dataRows = Math.max(1, Math.ceil(n / DATA_WIDTH));
+    this.data = new Uint16Array(DATA_WIDTH * this.dataRows * 4);
+    for (let i = 0; i < this.data.length; i += 4) this.data[i] = NONE;
+    this.dirtyMin = 0;
+    this.dirtyMax = this.dataRows - 1;
+    this.layersChanged = true;
+    /** @type {PendingTile[]} */ this.pending = [];
+    this.orderedFor = NaN;
+  }
+
+  /**
+   * Change the tier the grid wants; every item's best tile is re-chosen.
+   * @param {number} tier
+   */
+  setTarget(tier) {
+    if (tier === this.target) return;
+    this.target = tier;
+    for (let i = 0; i < this.n; i++) this.refresh(i);
+  }
+
+  /**
+   * Whether item `index` needs nothing more at `tier` (resident, or known broken).
+   * @param {number} index
+   * @param {number} tier
+   * @returns {boolean}
+   */
+  has(index, tier) {
+    return this.broken[index] === 1 || this.itemSlot[TIERS.indexOf(tier)][index] >= 0;
+  }
+
+  /**
+   * Queue a received tile for upload. `pixels` null marks the item broken.
+   * @param {PendingTile} tile
+   */
+  enqueue(tile) {
+    this.pending.push(tile);
+    this.orderedFor = NaN;
+  }
+
+  /**
+   * Upload queued tiles nearest the viewport first, within `budgetMs`; drop ones outside `[win0, win1)`.
+   * @param {number} budgetMs
+   * @param {number} center item index at the viewport centre
+   * @param {number} win0
+   * @param {number} win1
+   * @returns {number} tiles uploaded
+   */
+  process(budgetMs, center, win0, win1) {
+    if (!this.pending.length) return 0;
+    if (this.orderedFor !== center) {
+      this.pending.sort((a, b) => Math.abs(b.index - center) - Math.abs(a.index - center));
+      this.orderedFor = center;
+    }
+    const deadline = performance.now() + budgetMs;
+    let done = 0;
+    while (this.pending.length) {
+      if ((done & 15) === 15 && performance.now() > deadline) break;
+      const tile = /** @type {PendingTile} */ (this.pending.pop());
+      if (tile.index < this.n && tile.index >= win0 && tile.index < win1) {
+        if (tile.pixels === null) {
+          this.broken[tile.index] = 1;
+          this.refresh(tile.index);
+        } else {
+          this.place(tile);
+        }
+        done++;
+      }
+      if (--tile.frame.remaining === 0) tile.frame.ack(tile.frame.bytes);
+    }
+    return done;
+  }
+
+  /**
+   * Record which layers the visible items are drawn from (protects them from eviction).
+   * @param {number} first
+   * @param {number} end
+   */
+  markDrawn(first, end) {
+    this.frameNo++;
+    const data = this.data;
+    for (let i = first; i < end; i++) {
+      const layer = data[i * 4];
+      if (layer < this.depth) this.layerDrawn[layer] = this.frameNo;
+    }
+  }
+
+  /** @param {PendingTile} tile */
+  place(tile) {
+    const t = TIERS.indexOf(tile.tier);
+    if (t < 0 || !tile.pixels) return;
+    const old = this.itemSlot[t][tile.index];
+    const ref = old >= 0 ? old : this.alloc(tile.tier);
+    if (ref < 0) return;
+    const layer = ref >>> 16, slot = ref & 0xffff;
+    const per = ATLAS / tile.tier;
+    this.upload(layer, (slot % per) * tile.tier, Math.floor(slot / per) * tile.tier, tile.w, tile.h, tile.pixels);
+    /** @type {Int32Array} */ (this.slotOwner[layer])[slot] = tile.index;
+    /** @type {Uint16Array} */ (this.slotW[layer])[slot] = tile.w;
+    /** @type {Uint16Array} */ (this.slotH[layer])[slot] = tile.h;
+    this.itemSlot[t][tile.index] = ref;
+    this.refresh(tile.index);
+  }
+
+  /**
+   * Allocate a slot of `tier`; returns (layer << 16 | slot) or -1.
+   * @param {number} tier
+   * @returns {number}
+   */
+  alloc(tier) {
+    for (let attempt = 0; attempt < 4; attempt++) {
+      for (let l = 0; l < this.depth; l++) {
+        if (this.layerTier[l] === tier && this.freeTop[l] > 0) {
+          return (l << 16) | /** @type {Int32Array} */ (this.freeStack[l])[--this.freeTop[l]];
+        }
+      }
+      for (let l = 0; l < this.depth; l++) {
+        if (this.layerTier[l] === -1) {
+          this.initLayer(l, tier);
+          return (l << 16) | /** @type {Int32Array} */ (this.freeStack[l])[--this.freeTop[l]];
+        }
+      }
+      if (attempt === 0 && this.evictLayer(tier, true)) continue;
+      if (attempt <= 1 && this.evictOutside(tier)) continue;
+      if (attempt <= 2 && this.evictLayer(tier, false)) continue;
+      break;
+    }
+    return -1;
+  }
+
+  /**
+   * @param {number} l
+   * @param {number} tier
+   */
+  initLayer(l, tier) {
+    const slots = (ATLAS / tier) ** 2;
+    const stack = new Int32Array(slots);
+    for (let s = 0; s < slots; s++) stack[s] = slots - 1 - s;
+    this.freeStack[l] = stack;
+    this.freeTop[l] = slots;
+    this.slotOwner[l] = new Int32Array(slots).fill(-1);
+    this.slotW[l] = new Uint16Array(slots);
+    this.slotH[l] = new Uint16Array(slots);
+    this.layerTier[l] = tier;
+    this.layersChanged = true;
+  }
+
+  /**
+   * Free the least recently drawn whole layer of a tier other than `tier`.
+   * @param {number} tier
+   * @param {boolean} onlyUndrawn skip layers drawn in the latest frame
+   * @returns {boolean}
+   */
+  evictLayer(tier, onlyUndrawn) {
+    let best = -1;
+    for (let l = 0; l < this.depth; l++) {
+      if (this.layerTier[l] < 0 || this.layerTier[l] === tier) continue;
+      if (onlyUndrawn && this.layerDrawn[l] >= this.frameNo) continue;
+      if (best < 0 || this.layerDrawn[l] < this.layerDrawn[best]) best = l;
+    }
+    if (best < 0) return false;
+    const t = TIERS.indexOf(this.layerTier[best]);
+    const owners = /** @type {Int32Array} */ (this.slotOwner[best]);
+    for (let s = 0; s < owners.length; s++) {
+      const item = owners[s];
+      if (item >= 0) {
+        this.itemSlot[t][item] = -1;
+        this.refresh(item);
+      }
+    }
+    this.layerTier[best] = -1;
+    this.freeStack[best] = this.slotOwner[best] = this.slotW[best] = this.slotH[best] = null;
+    this.layersChanged = true;
+    return true;
+  }
+
+  /**
+   * Free slots of `tier` whose items are outside the current window (never visible ones).
+   * @param {number} tier
+   * @returns {boolean}
+   */
+  evictOutside(tier) {
+    const t = TIERS.indexOf(tier);
+    let freed = false;
+    for (let l = 0; l < this.depth; l++) {
+      if (this.layerTier[l] !== tier) continue;
+      const owners = /** @type {Int32Array} */ (this.slotOwner[l]);
+      const stack = /** @type {Int32Array} */ (this.freeStack[l]);
+      for (let s = 0; s < owners.length; s++) {
+        const item = owners[s];
+        if (item < 0 || (item >= this.win0 && item < this.win1)) continue;
+        owners[s] = -1;
+        this.itemSlot[t][item] = -1;
+        stack[this.freeTop[l]++] = s;
+        this.refresh(item);
+        freed = true;
+      }
+    }
+    return freed;
+  }
+
+  /**
+   * Tell the cache what is on screen and what the server may still send, once per frame.
+   * @param {number} visFirst
+   * @param {number} visEnd
+   * @param {number} win0
+   * @param {number} win1
+   */
+  setView(visFirst, visEnd, win0, win1) {
+    this.visFirst = visFirst;
+    this.visEnd = visEnd;
+    this.win0 = win0;
+    this.win1 = win1;
+  }
+
+  /**
+   * Drop every tier held for `index` (its file changed).
+   * @param {number} index
+   */
+  invalidate(index) {
+    for (let t = 0; t < TIERS.length; t++) {
+      const ref = this.itemSlot[t][index];
+      if (ref < 0) continue;
+      const layer = ref >>> 16, slot = ref & 0xffff;
+      /** @type {Int32Array} */ (this.slotOwner[layer])[slot] = -1;
+      /** @type {Int32Array} */ (this.freeStack[layer])[this.freeTop[layer]++] = slot;
+      this.itemSlot[t][index] = -1;
+    }
+    this.broken[index] = 0;
+    this.refresh(index);
+  }
+
+  /**
+   * Re-choose the tile drawn for `index`: the target tier, else the nearest larger, else the nearest smaller.
+   * @param {number} index
+   */
+  refresh(index) {
+    const d = this.data, o = index * 4;
+    let ref = -1;
+    if (this.broken[index]) {
+      d[o] = BROKEN; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 0;
+    } else {
+      const ti = TIERS.indexOf(this.target);
+      for (let k = 0; k < TIERS.length && ref < 0; k++) {
+        for (const t of [ti + k, ti - k]) {
+          if (k === 0 && t !== ti) continue;
+          if (t >= 0 && t < TIERS.length && this.itemSlot[t][index] >= 0) {
+            ref = this.itemSlot[t][index];
+            break;
+          }
+        }
+      }
+      if (ref < 0) {
+        d[o] = NONE; d[o + 1] = 0; d[o + 2] = 0; d[o + 3] = 0;
+      } else {
+        const layer = ref >>> 16, slot = ref & 0xffff;
+        d[o] = layer; d[o + 1] = slot;
+        d[o + 2] = /** @type {Uint16Array} */ (this.slotW[layer])[slot];
+        d[o + 3] = /** @type {Uint16Array} */ (this.slotH[layer])[slot];
+      }
+    }
+    const row = Math.floor(index / DATA_WIDTH);
+    if (row < this.dirtyMin) this.dirtyMin = row;
+    if (row > this.dirtyMax) this.dirtyMax = row;
+  }
+
+  /** @returns {[number, number] | null} dirty data rows [first, last], cleared */
+  takeDirtyRows() {
+    if (this.dirtyMin > this.dirtyMax) return null;
+    const rows = /** @type {[number, number]} */ ([this.dirtyMin, this.dirtyMax]);
+    this.dirtyMin = Infinity;
+    this.dirtyMax = -1;
+    return rows;
+  }
+
+  /** @returns {{layers: number, pending: number, byTier: Record<number, number>}} */
+  stats() {
+    /** @type {Record<number, number>} */ const byTier = {};
+    for (let l = 0; l < this.depth; l++) if (this.layerTier[l] >= 0) byTier[this.layerTier[l]] = (byTier[this.layerTier[l]] || 0) + 1;
+    return { layers: Object.values(byTier).reduce((a, b) => a + b, 0), pending: this.pending.length, byTier };
+  }
+}
