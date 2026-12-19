@@ -28,9 +28,9 @@ e2e:  ## run browser end-to-end tests (headed Chromium + Firefox)
 .PHONY:e2e
 
 fixture:  ## generate test fixtures under .fixtures
-	"$(PY)" tools/make_fixture.py "$(FIXTURES)"
+	"$(PY)" -m tools.make_fixture "$(FIXTURES)"
 .PHONY:fixture
 
 perf:  ## run the performance suite against the fixtures
-	"$(PY)" tools/perf.py "$(FIXTURES)"
+	"$(PY)" -m tools.perf "$(FIXTURES)"
 .PHONY:perf

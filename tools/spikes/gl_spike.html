@@ -47,7 +47,7 @@ function compile(gl) {
   return p;
 }
 const now = () => performance.now();
-const frame = () => new Promise(r => requestAnimationFrame(r));
+const frame = () => new Promise(r => setTimeout(() => r(now()), 0));
 
 async function run() {
   const out = { dpr: devicePixelRatio, ua: navigator.userAgent };
@@ -65,7 +65,7 @@ async function run() {
     if (err === gl.NO_ERROR && !gl.isContextLost()) { depth = d; break; }
     gl.deleteTexture(tex);
   }
-  out.depth = depth;
+  out.depth = depth; console.log('alloc', depth);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D_ARRAY, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
@@ -73,7 +73,7 @@ async function run() {
   const zero = new Uint8Array(ATLAS * 256 * 4);
   for (let l = 0; l < depth; l++) for (let y = 0; y < ATLAS; y += 256)
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, l, ATLAS, 256, 1, gl.RGBA, gl.UNSIGNED_BYTE, zero);
-  gl.finish(); out.touchAllMs = now() - t0; out.lostAfterTouch = gl.isContextLost();
+  gl.finish(); out.touchAllMs = now() - t0; console.log('touch', out.touchAllMs); out.lostAfterTouch = gl.isContextLost();
   // 2. strip uploads: 100k tier-16 tiles, 128 per 2048x16 strip
   const strip = new Uint8Array(ATLAS * 16 * 4);
   for (let i = 0; i < strip.length; i++) strip[i] = i & 255;
@@ -83,9 +83,9 @@ async function run() {
     const layer = Math.floor(s / 128) % depth, y = (s % 128) * 16;
     gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, 0, y, layer, ATLAS, 16, 1, gl.RGBA, gl.UNSIGNED_BYTE, strip);
   }
-  gl.finish(); out.strips16 = { calls: strips, ms: now() - t0 };
+  gl.finish(); out.strips16 = { calls: strips, ms: now() - t0 }; console.log('strips', JSON.stringify(out.strips16));
   // 3. per-slot uploads
-  for (const [tier, n] of [[64, 3000], [128, 1000], [256, 300], [512, 100]]) {
+  for (const [tier, n] of [[8, 20000], [16, 20000], [64, 3000], [128, 1000], [256, 300], [512, 100]]) {
     const px = new Uint8Array(tier * tier * 4).fill(200);
     const per = ATLAS / tier;
     t0 = now();
@@ -94,7 +94,7 @@ async function run() {
       gl.texSubImage3D(gl.TEXTURE_2D_ARRAY, 0, (slot % per) * tier, Math.floor(slot / per) * tier, layer,
         tier, tier, 1, gl.RGBA, gl.UNSIGNED_BYTE, px);
     }
-    gl.finish(); out[`slot${tier}`] = { n, ms: now() - t0, usPerCall: (now() - t0) * 1000 / n };
+    gl.finish(); out[`slot${tier}`] = { n, ms: now() - t0, usPerCall: (now() - t0) * 1000 / n }; console.log('slot', tier, JSON.stringify(out[`slot${tier}`]));
   }
   // 4. draw 100k instances, scrolling by uniform
   const N = 100000, rows = Math.ceil(N / 1024);
@@ -120,19 +120,21 @@ async function run() {
   gl.uniform1i(U('uCols'), cols); gl.uniform2f(U('uPitch'), cell, cell); gl.uniform1f(U('uImg'), cell * 0.9);
   gl.uniform2f(U('uView'), vw, vh); gl.uniform1i(U('uFirst'), 0);
   gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-  const times = [];
+  const times = [], gpu = [];
   let prev = await frame();
   for (let f = 0; f < 120; f++) {
     gl.uniform1i(U('uTopRow'), f % 3); gl.uniform1f(U('uRowOffset'), -(f % 7));
     gl.clearColor(0.1, 0.12, 0.15, 1); gl.clear(gl.COLOR_BUFFER_BIT);
     const c0 = now();
     gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, N);
+    gl.finish();
+    gpu.push(now() - c0);
     const ts = await frame(); times.push(ts - prev); prev = ts;
   }
-  times.sort((a, b) => a - b);
-  out.draw100k = { cell, cols, p50: times[60], p95: times[114], max: times[119] };
+  times.sort((a, b) => a - b); gpu.sort((a, b) => a - b);
+  out.draw100k = { cell, cols, frameP50: times[60], frameP95: times[114], drawFinishP50: gpu[60], drawFinishP95: gpu[114] };
   out.glError = gl.getError(); out.lost = gl.isContextLost();
   return out;
 }
-window.spike = run;
+window.spike = () => Promise.race([run(), new Promise((_, rej) => setTimeout(() => rej(new Error('spike timed out')), 300000))]);
 </script></body></html>
