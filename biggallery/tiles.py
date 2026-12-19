@@ -17,11 +17,13 @@ from biggallery.protocol import RECORD
 
 FMT_ERROR = 2
 FMT_INVALIDATE = 3
+FMT_COUNT = 4
 _TRANSIENT_LIMIT = 2
 
 
 class Record(NamedTuple):
-    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP), a cached error (FMT_ERROR) or an invalidation marker.
+    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP), a cached error (FMT_ERROR), an invalidation marker, or a
+    container's preview count (FMT_COUNT, the count in ``width``).
 
     ``origin`` is ORIGIN_FULL or ORIGIN_EXIF; ``validator`` is the source's validator when it was stored.
     """
@@ -39,7 +41,7 @@ class Record(NamedTuple):
 
         :rtype: int
         """
-        return RECORD.size + self.width * self.height * 4
+        return RECORD.size + (self.width * self.height * 4 if self.fmt < FMT_ERROR else 0)
 
 
 ERROR_RECORD = Record(0, 0, FMT_ERROR, b'')

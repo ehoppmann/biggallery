@@ -96,10 +96,10 @@ def fix_preview_aspect(img, width, height):
     return img.resize(cw / tw, vscale=1)
 
 
-def _exif_preview(fd):
+def _exif_preview(read):
     """Return the EXIF preview oriented and at the full image's aspect, or None (any problem -> full decode)."""
     try:
-        info = jpeg_info(lambda offset, size: os.pread(fd, size, offset))
+        info = jpeg_info(read)
         thumb = info and info['thumbnail']
         if not thumb or thumb[:2] != b'\xff\xd8' or not info['width'] or not info['height']:
             return None
@@ -116,6 +116,22 @@ def _exif_preview(fd):
         return None
 
 
+def _open(src):
+    # Return (validator, read(offset, size), make_vips_source(), close()) for a file or a zip member.
+    if isinstance(src, vfs.ZipSource):
+        data = vfs.read_member(src)
+        return (vfs.validator_of(src), lambda offset, size: data[offset:offset + size],
+                lambda: pyvips.Source.new_from_memory(data), lambda: None)
+    fd = vfs.open_source(src)
+    st = os.fstat(fd)
+
+    def make_source():
+        os.lseek(fd, 0, os.SEEK_SET)
+        return pyvips.Source.new_from_descriptor(fd)
+    return (st.st_size, st.st_mtime_ns), lambda offset, size: os.pread(fd, size, offset), make_source, \
+        lambda: os.close(fd)
+
+
 def make_thumbs(job):
     """Produce every tier up to ``job.max_tier`` for ``job.source`` from a single decode.
 
@@ -124,28 +140,23 @@ def make_thumbs(job):
     :rtype: ThumbResult | JobError
     """
     try:
-        fd = vfs.open_source(job.source)
-    except PermissionError as exc:
+        validator, read, make_source, close = _open(job.source)
+    except (PermissionError, vfs.SourceError) as exc:
         return JobError(ERR_DECODE, str(exc))
     except OSError as exc:
         return JobError(ERR_IO, str(exc))
-    validator = None
     try:
-        st = os.fstat(fd)
-        validator = (st.st_size, st.st_mtime_ns)
         if job.exif_only or job.max_tier <= EXIF_MAX_TIER:
-            preview = _exif_preview(fd)
+            preview = _exif_preview(read)
             if preview is not None:
                 tiles = tiles_from_image(preview, min(job.max_tier, EXIF_MAX_TIER))
                 return ThumbResult(validator, tiles, ORIGIN_EXIF)
             if job.exif_only:
                 return ThumbResult(validator, [], ORIGIN_EXIF)
-        header = pyvips.Image.new_from_source(pyvips.Source.new_from_descriptor(fd), '', access='sequential')
+        header = pyvips.Image.new_from_source(make_source(), '', access='sequential')
         if header.width * header.height > MAX_SOURCE_PIXELS:
             return JobError(ERR_DECODE, f'{header.width}x{header.height} exceeds the pixel limit', validator)
-        os.lseek(fd, 0, os.SEEK_SET)
-        source = pyvips.Source.new_from_descriptor(fd)
-        img = pyvips.Image.thumbnail_source(source, job.max_tier, height=job.max_tier, size='down')
+        img = pyvips.Image.thumbnail_source(make_source(), job.max_tier, height=job.max_tier, size='down')
         img = _to_srgb_rgba(img.copy_memory())
         return ThumbResult(validator, tiles_from_image(img, job.max_tier))
     except pyvips.Error as exc:
@@ -153,7 +164,7 @@ def make_thumbs(job):
     except OSError as exc:
         return JobError(ERR_IO, str(exc), validator)
     finally:
-        os.close(fd)
+        close()
 
 
 def run_job(job):

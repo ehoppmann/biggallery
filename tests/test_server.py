@@ -67,8 +67,10 @@ def test_websocket_streams_every_visible_image(tree, client_for):
         while set(got) != images:
             frame = ws.receive_bytes()
             want_id, seq, tier, records = decode_frame(frame)
-            assert want_id == 1 and tier == 64
+            assert want_id == 1 and tier in (64, 32)
             for index, kind, w, h, data in records:
+                if index not in images:
+                    continue
                 got[index] = kind
                 if kind == protocol.REC_PIXELS:
                     assert len(data) == w * h * 4 and max(w, h) <= 64

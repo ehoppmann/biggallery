@@ -126,7 +126,8 @@ class Components:
         self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify,
                                        cache=self.cache)
         self.tiles = TileStore(self.cache)
-        self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers)
+        self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers,
+                                   listings=self.listings)
         self.lag = LagProbe()
 
     async def start(self):
@@ -175,7 +176,7 @@ async def api_list(request):
         listing = await c.listings.get(loc_id, recheck=True)
     except DeviceDown:
         return Response(status_code=503, headers={'retry-after': '5'})
-    except OSError:
+    except (OSError, vfs.SourceError):
         return Response(status_code=404)
     etag = f'"{listing.gen}"'
     if request.headers.get('if-none-match') == etag:
@@ -230,6 +231,8 @@ async def api_file(request):
         return Response(status_code=409)
     except (KeyError, ValueError, LookupError):
         return Response(status_code=400)
+    if isinstance(src, vfs.ZipSource):
+        return await _member_response(c, request, src)
     try:
         fd, size, mtime_ns, head = await c.executors.run_io(src.dev, _open_original, src)
     except DeviceDown:
@@ -264,6 +267,23 @@ async def api_file(request):
                              headers={**headers, 'content-length': str(size)})
 
 
+async def _member_response(c, request, src):
+    etag = f'"{src.member.crc}-{src.member.usize}"'
+    headers = {'etag': etag, 'cache-control': 'private, no-cache'}
+    if request.headers.get('if-none-match') == etag:
+        return Response(status_code=304, headers=headers)
+    try:
+        data = await c.executors.run_io(src.dev, vfs.read_member, src)
+    except DeviceDown:
+        return Response(status_code=503, headers={'retry-after': '5'})
+    except vfs.SourceError:
+        return Response(status_code=422)
+    except OSError:
+        return Response(status_code=404)
+    body = b'' if request.method == 'HEAD' else data
+    return Response(body, media_type=vfs.media_type(data[:16]), headers={**headers, 'content-length': str(len(data))})
+
+
 async def api_recheck(request):
     """Re-check a folder (``POST ?loc=<id>&gen=<gen>``): forget cached errors, rescan, re-validate tiles."""
     c = _components(request)
@@ -271,7 +291,8 @@ async def api_recheck(request):
     listing = c.listings.peek(loc_id)
     if listing is None or listing.gen != request.query_params.get('gen'):
         return Response(status_code=409)
-    c.tiles.clear_errors_under(vfs.abs_path(c.settings.root, listing.loc.rel))
+    loc = listing.loc
+    c.tiles.clear_errors_under('/'.join([vfs.abs_path(c.settings.root, loc.rel), *(loc.inner or ())]))
     for session in c.scheduler.sessions:
         if session.viewing == loc_id:
             session.reset_validation()

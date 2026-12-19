@@ -2,6 +2,7 @@
 import asyncio
 import collections
 import json
+import os
 
 from biggallery import vfs
 from biggallery.config import LISTING_MEMORY_BYTES
@@ -20,9 +21,20 @@ class Listing:
     addressed by index; ``gen`` changes whenever names or kinds change.
     """
 
-    __slots__ = ('loc_id', 'loc', 'dev', 'names', 'kinds', 'gen', 'body', 'nbytes')
+    __slots__ = ('loc_id', 'loc', 'dev', 'validator', 'names', 'kinds', 'members', 'n_containers', 'gen', 'body',
+                 'nbytes')
 
-    def __init__(self, loc_id, loc, dev, entries, crumbs, presorted=False):
+    def __init__(self, loc_id, loc, dev, entries, crumbs, presorted=False, validator=None):
+        """Sort ``entries`` (``(name, kind)`` or, for zips, ``(name, kind, Member | None)``) into a listing.
+
+        :param str loc_id: location id
+        :param vfs.Location loc: the location
+        :param int dev: device of the directory or archive
+        :param list entries: the entries
+        :param list crumbs: breadcrumbs ``[[display_name, loc_id], ...]``
+        :param bool presorted: ``entries`` are already in listing order (reloaded from the cache)
+        :param tuple validator: directory mtime or archive ``(size, mtime_ns)``, to notice changes cheaply
+        """
         if presorted:
             ordered = [tuple(e) for e in entries]
         else:
@@ -33,9 +45,14 @@ class Listing:
         self.loc_id = loc_id
         self.loc = loc
         self.dev = dev
+        self.validator = None if validator is None else tuple(validator)
         self.names = [e[0] for e in ordered]
         self.kinds = ''.join(e[1] for e in ordered)
-        entries_json = json.dumps([[vfs.display_name(n), k] for n, k in ordered], ensure_ascii=False,
+        self.members = None
+        if loc.inner is not None:
+            self.members = [None if len(e) < 3 or e[2] is None else vfs.Member(*e[2]) for e in ordered]
+        self.n_containers = len(ordered) - self.kinds.count(vfs.KIND_IMAGE)
+        entries_json = json.dumps([[vfs.display_name(n), k] for n, k, *_ in ordered], ensure_ascii=False,
                                   separators=(',', ':')).encode()
         self.gen = content_hash(entries_json)
         head = json.dumps({'loc': loc_id, 'gen': self.gen, 'crumbs': crumbs}, separators=(',', ':')).encode()
@@ -50,7 +67,9 @@ class Listing:
 
         :rtype: dict
         """
-        return {'dev': self.dev, 'entries': [[n, k] for n, k in zip(self.names, self.kinds)]}
+        members = self.members or [None] * len(self.names)
+        return {'dev': self.dev, 'validator': self.validator,
+                'entries': [[n, k, m] for n, k, m in zip(self.names, self.kinds, members)]}
 
     def is_image(self, index):
         """Return whether item ``index`` is an image.
@@ -65,9 +84,25 @@ class Listing:
 
         :param str root: canonical root
         :param int index: item index
-        :rtype: vfs.FileSource
+        :return: a FileSource, or a ZipSource inside archives
+        :rtype: vfs.FileSource | vfs.ZipSource
         """
+        if self.members is not None:
+            return vfs.ZipSource(self.dev, root, self.loc.rel, self.members[index])
         return vfs.FileSource(self.dev, root, self.loc.rel + (self.names[index],))
+
+    def child_location(self, index):
+        """Return the location of openable container ``index``.
+
+        :param int index: item index of a folder or archive
+        :rtype: vfs.Location
+        """
+        name, kind, loc = self.names[index], self.kinds[index], self.loc
+        if kind == vfs.KIND_ZIP:
+            return vfs.Location(loc.rel + (name,), ())
+        if loc.inner is None:
+            return vfs.Location(loc.rel + (name,))
+        return vfs.Location(loc.rel, loc.inner + (name,))
 
 
 class ListingService:
@@ -149,7 +184,7 @@ class ListingService:
             return self._cache.get(loc_id)
         loc = self._locations[loc_id]
         listing = await self._ex.run_cpu(Listing, loc_id, loc, payload['dev'], payload['entries'], self._crumbs(loc),
-                                         True)
+                                         True, payload.get('validator'))
         self._put(listing)
         return listing
 
@@ -165,9 +200,30 @@ class ListingService:
         listing = self._current(loc_id, gen)
         if not 0 <= index < len(listing) or listing.kinds[index] not in vfs.OPENABLE_KINDS:
             raise LookupError('not an openable container')
-        if listing.kinds[index] == vfs.KIND_ZIP:
-            raise LookupError('zip archives are not supported yet')
-        return self.register(vfs.Location(listing.loc.rel + (listing.names[index],)))
+        return self.register(listing.child_location(index))
+
+    async def get_preview(self, loc_id):
+        """Return a listing for drawing a container tile: cached if its directory or archive is unchanged.
+
+        :param str loc_id: a registered location id
+        :rtype: Listing
+        """
+        listing = self._cache.get(loc_id)
+        if listing is None and self._store is not None and loc_id not in self._scans:
+            listing = await self._load(loc_id)
+        if listing is not None and listing.validator is not None:
+            current = await self._ex.run_io(listing.dev, self._validator, listing.loc)
+            if current == listing.validator:
+                return listing
+        return await self._start_scan(loc_id)
+
+    def _validator(self, loc):
+        fd = vfs.open_below(self.root, loc.rel, directory=loc.inner is None)
+        try:
+            st = os.fstat(fd)
+        finally:
+            os.close(fd)
+        return (st.st_mtime_ns,) if loc.inner is None else (st.st_size, st.st_mtime_ns)
 
     def item_source(self, loc_id, gen, index):
         """Return the source of image ``index`` in listing ``loc_id`` at generation ``gen``.
@@ -202,7 +258,7 @@ class ListingService:
         if task.cancelled():
             return
         exc = task.exception()
-        if isinstance(exc, OSError) and not isinstance(exc, DeviceDown):
+        if isinstance(exc, (OSError, vfs.SourceError)) and not isinstance(exc, DeviceDown):
             gone = self._cache.pop(loc_id, None)
             if gone is not None:
                 self._cached_bytes -= gone.nbytes
@@ -213,8 +269,11 @@ class ListingService:
     def _crumbs(self, loc):
         crumbs = [[vfs.display_name(self.root.rstrip('/').rsplit('/', 1)[-1] or '/'), self.root_id]]
         for i in range(1, len(loc.rel) + 1):
-            sub = vfs.Location(loc.rel[:i])
+            archive = loc.inner is not None and i == len(loc.rel)
+            sub = vfs.Location(loc.rel, ()) if archive else vfs.Location(loc.rel[:i])
             crumbs.append([vfs.display_name(loc.rel[i - 1]), self.register(sub)])
+        for i in range(1, len(loc.inner or ()) + 1):
+            crumbs.append([vfs.display_name(loc.inner[i - 1]), self.register(vfs.Location(loc.rel, loc.inner[:i]))])
         return crumbs
 
     def _dev_hint(self, loc):
@@ -233,8 +292,13 @@ class ListingService:
             loop.call_soon_threadsafe(self._notify, loc_id, {'t': 'scan_progress', 'loc': loc_id, 'scanned': seen})
 
         def scan():
-            dev, _, entries = vfs.scan_dir(self.root, loc.rel, progress)
-            return Listing(loc_id, loc, dev, entries, crumbs)
+            if loc.inner is None:
+                dev, mtime_ns, entries = vfs.scan_dir(self.root, loc.rel, progress)
+                return Listing(loc_id, loc, dev, entries, crumbs, validator=(mtime_ns,))
+            dev, validator, tree = vfs.zip_tree(self.root, loc.rel)
+            if loc.inner not in tree:
+                raise FileNotFoundError(f'no folder {"/".join(loc.inner)} in the archive')
+            return Listing(loc_id, loc, dev, tree[loc.inner], crumbs, validator=validator)
 
         listing = await self._ex.run_io(self._dev_hint(loc), scan)
         previous = self._cache.get(loc_id)

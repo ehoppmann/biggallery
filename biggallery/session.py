@@ -15,11 +15,12 @@ from typing import NamedTuple
 from biggallery import protocol, vfs
 from biggallery.config import CREDIT_BYTES, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS, VALIDATE_BATCH
 from biggallery.executors import DeviceDown
-from biggallery.tiles import FMT_ERROR, FMT_INVALIDATE, INVALIDATE_RECORD, to_rgba
+from biggallery.tiles import FMT_COUNT, FMT_ERROR, FMT_INVALIDATE, INVALIDATE_RECORD, to_rgba
 from biggallery.utils import bitmap_indices, center_out_sorted
 
 log = logging.getLogger(__name__)
 _MAX_RECORDS = 65535
+_WANTED_KINDS = frozenset({vfs.KIND_IMAGE, vfs.KIND_DIR, vfs.KIND_ZIP})
 
 
 class Want(NamedTuple):
@@ -189,19 +190,20 @@ class Session:
             return 1, 1 << 62
         return not want.visible[0] <= index < want.visible[1], abs(index - want.center)
 
-    def offer(self, stream, index, record, tier=None):
-        """Queue a tile (or cached error) for sending if it is still wanted.
+    def offer(self, stream, index, record, tier=None, sub=0):
+        """Queue a tile (or cached error, or a container's preview count) for sending if it is still wanted.
 
         :param tuple stream: stream the tile was requested for
         :param int index: item index
         :param record: :class:`biggallery.tiles.Record`
         :param int tier: tier of ``record`` if it differs from the stream's tier
+        :param int sub: 0 for the item itself, 1-4 for a container's preview children
         :return: whether it was queued
         :rtype: bool
         """
         if not self.wants(stream, index):
             return False
-        self._ready.append((index, tier or stream[2], record))
+        self._ready.append((index, sub, tier or stream[2], record))
         self._ready_bytes += record.wire_size
         self._event.set()
         return True
@@ -265,7 +267,7 @@ class Session:
         self._queued.discard(index)
         self._validated.discard(index)
         self._known.pop(index, None)
-        self._ready.append((index, self.want.stream[2], INVALIDATE_RECORD))
+        self._ready.append((index, 0, self.want.stream[2], INVALIDATE_RECORD))
         self._ready_bytes += INVALIDATE_RECORD.wire_size
         self._event.set()
         self._on_room()
@@ -324,7 +326,7 @@ class Session:
 
     def _needs(self, index):
         want = self.want
-        if index in self._queued or not want.listing.is_image(index):
+        if index in self._queued or want.listing.kinds[index] not in _WANTED_KINDS:
             return False
         return self._sent_seq.get(index, 0) <= want.seq
 
@@ -332,7 +334,7 @@ class Session:
         kept = collections.deque()
         for item in self._ready:
             if predicate(item[0]):
-                self._ready_bytes -= item[2].wire_size
+                self._ready_bytes -= item[3].wire_size
             else:
                 kept.append(item)
         self._ready = kept
@@ -342,7 +344,7 @@ class Session:
         budget = min(FRAME_MAX_BYTES, self.credits)
         batch, size, tier = [], protocol.HEADER.size, None
         while self._ready and len(batch) < _MAX_RECORDS:
-            index, rec_tier, record = self._ready[0]
+            index, sub, rec_tier, record = self._ready[0]
             if record.fmt != FMT_INVALIDATE and not want.window[0] <= index < want.window[1]:
                 self._ready.popleft()
                 self._ready_bytes -= record.wire_size
@@ -352,27 +354,28 @@ class Session:
                 break
             self._ready.popleft()
             self._ready_bytes -= record.wire_size
-            batch.append((index, record))
+            batch.append((index, sub, record))
             size += record.wire_size
             tier = rec_tier
         if not batch:
             return None
-        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, r in batch if r.fmt < FMT_ERROR]))
+        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, _, r in batch if r.fmt < FMT_ERROR]))
         if self.want is not None and self.want.stream == want.stream:
             queued, sent_seq = self._queued, self._sent_seq
         self._seq += 1
         records = []
-        target = tier == want.stream[2]
-        for index, record in batch:
-            if target:
-                queued.discard(index)
+        for index, sub, record in batch:
             if record.fmt == FMT_ERROR:
-                records.append((index, 0, protocol.REC_ERROR, 0, 0, b''))
+                records.append((index, sub, protocol.REC_ERROR, 0, 0, b''))
             elif record.fmt == FMT_INVALIDATE:
                 records.append((index, 0, protocol.REC_INVALIDATE, 0, 0, b''))
                 continue
+            elif record.fmt == FMT_COUNT:
+                records.append((index, 0, protocol.REC_COUNT, record.width, 0, b''))
             else:
-                records.append((index, 0, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
-            if target:
+                records.append((index, sub, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
+            if sub == 0 and tier == want.stream[2] and (record.fmt == FMT_COUNT or not want.listing.kinds[index]
+                                                        in (vfs.KIND_DIR, vfs.KIND_ZIP)):
+                queued.discard(index)
                 sent_seq[index] = self._seq
         return protocol.pack_frame(want.id, self._seq, tier, records)

@@ -197,7 +197,7 @@ def test_cold_jpeg_gets_a_preview_tile_first():
         await sched._pull()
         sched._dispatch()
         await asyncio.sleep(0.2)
-        tiers = [item[1] for item in s._ready]
+        tiers = [item[2] for item in s._ready]
         assert tiers == [64, 256]
         assert pool.jobs[0].exif_only and not pool.jobs[1].exif_only
     asyncio.run(scenario())
@@ -247,7 +247,7 @@ def run_cold(pool, store=None):
         await sched._pull()
         sched._dispatch()
         await asyncio.sleep(0.2)
-        return [item[1] for item in s._ready]
+        return [item[2] for item in s._ready]
     return asyncio.run(scenario())
 
 
@@ -313,5 +313,5 @@ def test_invalidation_survives_a_tier_change():
         s.close()
         await asyncio.wait_for(task, 3)
         assert ex.calls == 2
-        assert [(i, rec.fmt) for i, _, rec in s._ready] == [(3, 3)]
+        assert [(i, rec.fmt) for i, _, _, rec in s._ready] == [(3, 3)]
     asyncio.run(scenario())

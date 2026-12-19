@@ -97,3 +97,22 @@ def test_refresh_keeps_sidebar_scroll_and_shown_image(page, live_server, tmp_pat
     assert page.evaluate("document.querySelector('#sidebar .list-scroller').scrollTop") == 1200
     assert page.get_attribute('#viewer img', 'src') == src
     assert page.text_content('#status').startswith('img_3.jpg')
+
+
+def test_previews_paint_and_archives_browse(page, live_server, tree):
+    page.goto(live_server(tree))
+    page.wait_for_function("(() => { const s = window.__bg && window.__bg.state.listing"
+                           " && window.__bg.grid.debugStats(); return !!s && s.containers === 4"
+                           " && s.previews === 4; })()", timeout=60000)
+    click_item(page, 1)
+    page.wait_for_function("window.__bg.state.listing.crumbs.length === 2")
+    click_item(page, 0)
+    page.wait_for_function("window.__bg.state.listing.crumbs.length === 3")
+    stats = wait_painted(page)
+    assert stats['images'] == 12
+    click_item(page, 0)
+    page.wait_for_function("document.querySelector('#viewer img').complete && "
+                           "document.querySelector('#viewer img').naturalWidth > 0")
+    assert page.text_content('#status').startswith('page_1.jpg')
+    page.keyboard.press('Escape')
+    page.wait_for_function("document.getElementById('viewer').hidden")

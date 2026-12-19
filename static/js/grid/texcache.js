@@ -5,6 +5,9 @@
  * One TEXTURE_2D_ARRAY of ATLAS x ATLAS layers; each layer holds square slots of a single tier. For every item
  * and tier we remember which slot (if any) holds its tile, and keep a per-item data mirror that the shader
  * reads: the best resident tile for the current target tier (layer, slot, width, height).
+ *
+ * Items are *virtual*: 0..n-1 are the listing's items, and the up-to-4 preview children of container c
+ * (containers come first in a listing) are n + 4c + 0..3. Window checks map children to their container.
  */
 import { TIERS } from './layout.js';
 
@@ -38,9 +41,12 @@ export class TexCache {
    * Forget everything (new listing, or the WebGL context was lost).
    * @param {number} n number of items in the listing
    */
-  reset(n) {
+  reset(n, nContainers = 0) {
     for (const tile of this.pending || []) this.settle(tile);
     this.n = n;
+    this.nContainers = nContainers;
+    this.total = n + 4 * nContainers;
+    this.childCount = new Int8Array(nContainers).fill(-1);
     this.layerTier = new Int16Array(this.depth).fill(-1);
     /** @type {(Int32Array | null)[]} */ this.freeStack = new Array(this.depth).fill(null);
     this.freeTop = new Int32Array(this.depth);
@@ -48,9 +54,9 @@ export class TexCache {
     /** @type {(Uint16Array | null)[]} */ this.slotW = new Array(this.depth).fill(null);
     /** @type {(Uint16Array | null)[]} */ this.slotH = new Array(this.depth).fill(null);
     this.layerDrawn = new Float64Array(this.depth).fill(-1);
-    this.itemSlot = TIERS.map(() => new Int32Array(n).fill(-1));
-    this.broken = new Uint8Array(n);
-    this.dataRows = Math.max(1, Math.ceil(n / DATA_WIDTH));
+    this.itemSlot = TIERS.map(() => new Int32Array(this.total).fill(-1));
+    this.broken = new Uint8Array(this.total);
+    this.dataRows = Math.max(1, Math.ceil(this.total / DATA_WIDTH));
     this.data = new Uint16Array(DATA_WIDTH * this.dataRows * 4);
     for (let i = 0; i < this.data.length; i += 4) this.data[i] = NONE;
     this.dirtyMin = 0;
@@ -68,7 +74,7 @@ export class TexCache {
   setTarget(tier) {
     if (tier === this.target) return;
     this.target = tier;
-    for (let i = 0; i < this.n; i++) this.refresh(i);
+    for (let i = 0; i < this.total; i++) this.refresh(i);
   }
 
   /**
@@ -78,8 +84,53 @@ export class TexCache {
    * @returns {boolean}
    */
   has(index, tier) {
+    if (index < this.nContainers) {
+      const count = this.childCount[index];
+      if (count < 0) return false;
+      const child = TIERS[Math.max(0, TIERS.indexOf(tier) - 1)];
+      for (let s = 0; s < count; s++) if (!this.holds(this.n + 4 * index + s, child)) return false;
+      return true;
+    }
+    return this.holds(index, tier);
+  }
+
+  /**
+   * Whether virtual item `v` needs nothing more at `tier` (resident, queued for upload, or known broken).
+   * @param {number} v
+   * @param {number} tier
+   * @returns {boolean}
+   */
+  holds(v, tier) {
     const t = TIERS.indexOf(tier);
-    return this.broken[index] === 1 || this.itemSlot[t][index] >= 0 || this.pendingMark[t][index] === 1;
+    return this.broken[v] === 1 || this.itemSlot[t][v] >= 0 || this.pendingMark[t][v] === 1;
+  }
+
+  /**
+   * Virtual item of `index` (sub 0) or of a container's preview child (sub 1-4).
+   * @param {number} index
+   * @param {number} sub
+   * @returns {number}
+   */
+  virtual(index, sub) {
+    return sub === 0 ? index : this.n + 4 * index + sub - 1;
+  }
+
+  /**
+   * The listing item a virtual item belongs to.
+   * @param {number} v
+   * @returns {number}
+   */
+  owner(v) {
+    return v < this.n ? v : (v - this.n) >> 2;
+  }
+
+  /**
+   * Record how many preview children container `index` has.
+   * @param {number} index
+   * @param {number} count
+   */
+  setCount(index, count) {
+    if (index < this.nContainers) this.childCount[index] = count;
   }
 
   /**
@@ -88,7 +139,7 @@ export class TexCache {
    */
   enqueue(tile) {
     const t = TIERS.indexOf(tile.tier);
-    if (t >= 0 && tile.index < this.n) this.pendingMark[t][tile.index] = 1;
+    if (t >= 0 && tile.index < this.total) this.pendingMark[t][tile.index] = 1;
     this.pending.push(tile);
     this.orderedFor = NaN;
   }
@@ -99,7 +150,7 @@ export class TexCache {
    */
   settle(tile) {
     const t = TIERS.indexOf(tile.tier);
-    if (t >= 0 && tile.index < this.n) this.pendingMark[t][tile.index] = 0;
+    if (t >= 0 && tile.index < this.total) this.pendingMark[t][tile.index] = 0;
     if (--tile.frame.remaining === 0) tile.frame.ack(tile.frame.bytes);
   }
 
@@ -123,7 +174,8 @@ export class TexCache {
       if ((done & 15) === 15 && performance.now() > deadline) break;
       const tile = /** @type {PendingTile} */ (this.pending.pop());
       this.settle(tile);
-      if (tile.index < this.n && tile.index >= win0 && tile.index < win1) {
+      const owner = this.owner(tile.index);
+      if (tile.index < this.total && owner >= win0 && owner < win1) {
         if (tile.pixels === null) {
           this.broken[tile.index] = 1;
           this.refresh(tile.index);
@@ -144,10 +196,12 @@ export class TexCache {
   markDrawn(first, end) {
     this.frameNo++;
     const data = this.data;
-    for (let i = first; i < end; i++) {
-      const layer = data[i * 4];
+    const mark = (/** @type {number} */ v) => {
+      const layer = data[v * 4];
       if (layer < this.depth) this.layerDrawn[layer] = this.frameNo;
-    }
+    };
+    for (let i = first; i < end; i++) mark(i);
+    for (let c = first; c < Math.min(end, this.nContainers); c++) for (let s = 0; s < 4; s++) mark(this.n + 4 * c + s);
   }
 
   /** @param {PendingTile} tile */
@@ -274,7 +328,9 @@ export class TexCache {
       const stack = /** @type {Int32Array} */ (this.freeStack[l]);
       for (let s = 0; s < owners.length; s++) {
         const item = owners[s];
-        if (item < 0 || (item >= this.win0 && item < this.win1)) continue;
+        if (item < 0) continue;
+        const owner = this.owner(item);
+        if (owner >= this.win0 && owner < this.win1) continue;
         owners[s] = -1;
         this.itemSlot[t][item] = -1;
         stack[this.freeTop[l]++] = s;
@@ -351,7 +407,7 @@ export class TexCache {
 
   /** Forget which items failed, so they are requested again (the user asked to re-check). */
   clearBroken() {
-    for (let i = 0; i < this.n; i++) {
+    for (let i = 0; i < this.total; i++) {
       if (this.broken[i]) {
         this.broken[i] = 0;
         this.refresh(i);
@@ -361,14 +417,23 @@ export class TexCache {
 
   /**
    * Re-index everything after the listing changed: item `i` of the new listing was item `newToOld[i]`
-   * (-1 if new). Tiles of items that disappeared are freed; queued uploads are dropped (and acked).
+   * (-1 if new); preview children move with their container. Tiles of items that disappeared are freed;
+   * queued uploads are dropped (and acked).
    * @param {Int32Array} newToOld
    * @param {number} n new item count
+   * @param {number} nContainers new container count
    */
-  remap(newToOld, n) {
+  remap(newToOld, n, nContainers) {
     for (const tile of this.pending) this.settle(tile);
-    const oldToNew = new Int32Array(this.n).fill(-1);
-    for (let i = 0; i < n; i++) if (newToOld[i] >= 0) oldToNew[newToOld[i]] = i;
+    const oldN = this.n, oldContainers = this.nContainers, total = n + 4 * nContainers;
+    const virtualMap = new Int32Array(total).fill(-1);
+    for (let i = 0; i < n; i++) virtualMap[i] = newToOld[i];
+    for (let c = 0; c < nContainers; c++) {
+      const was = newToOld[c];
+      if (was >= 0 && was < oldContainers) for (let s = 0; s < 4; s++) virtualMap[n + 4 * c + s] = oldN + 4 * was + s;
+    }
+    const oldToNew = new Int32Array(this.total).fill(-1);
+    for (let v = 0; v < total; v++) if (virtualMap[v] >= 0) oldToNew[virtualMap[v]] = v;
     for (let l = 0; l < this.depth; l++) {
       const owners = this.slotOwner[l];
       if (!owners) continue;
@@ -381,19 +446,24 @@ export class TexCache {
       }
     }
     const remapArray = (/** @type {Int32Array | Uint8Array} */ old, /** @type {Int32Array | Uint8Array} */ fresh) => {
-      for (let i = 0; i < n; i++) if (newToOld[i] >= 0) fresh[i] = old[newToOld[i]];
+      for (let v = 0; v < total; v++) if (virtualMap[v] >= 0) fresh[v] = old[virtualMap[v]];
       return fresh;
     };
-    this.itemSlot = this.itemSlot.map((old) => remapArray(old, new Int32Array(n).fill(-1)));
-    this.broken = /** @type {Uint8Array} */ (remapArray(this.broken, new Uint8Array(n)));
+    this.itemSlot = this.itemSlot.map((old) => remapArray(old, new Int32Array(total).fill(-1)));
+    this.broken = /** @type {Uint8Array} */ (remapArray(this.broken, new Uint8Array(total)));
+    const counts = new Int8Array(nContainers).fill(-1);
+    for (let c = 0; c < nContainers; c++) if (newToOld[c] >= 0 && newToOld[c] < oldContainers) counts[c] = this.childCount[newToOld[c]];
+    this.childCount = counts;
     this.n = n;
+    this.nContainers = nContainers;
+    this.total = total;
     this.pending = [];
-    this.pendingMark = TIERS.map(() => new Uint8Array(n));
+    this.pendingMark = TIERS.map(() => new Uint8Array(total));
     this.orderedFor = NaN;
-    this.dataRows = Math.max(1, Math.ceil(n / DATA_WIDTH));
+    this.dataRows = Math.max(1, Math.ceil(total / DATA_WIDTH));
     this.data = new Uint16Array(DATA_WIDTH * this.dataRows * 4);
-    for (let i = 0; i < n; i++) this.refresh(i);
-    for (let i = n; i < DATA_WIDTH * this.dataRows; i++) this.data[i * 4] = NONE;
+    for (let v = 0; v < total; v++) this.refresh(v);
+    for (let v = total; v < DATA_WIDTH * this.dataRows; v++) this.data[v * 4] = NONE;
     this.dirtyMin = 0;
     this.dirtyMax = this.dataRows - 1;
   }

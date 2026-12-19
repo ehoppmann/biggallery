@@ -12,7 +12,7 @@ const VS = `#version 300 es
 precision highp float; precision highp int; precision highp usampler2D;
 layout(location = 0) in float aCorner;
 uniform usampler2D uData;
-uniform int uFirst, uCols, uTopRow, uMode;
+uniform int uFirst, uCols, uTopRow, uMode, uN;
 uniform float uTopOffset, uCell, uLeft, uGap;
 uniform vec2 uPitch, uView;
 uniform float uLayerSlot[${MAX_LAYERS}];
@@ -20,12 +20,21 @@ out vec3 vUV;
 out vec2 vLocal;
 flat out int vState;
 void main() {
-  int idx = uFirst + gl_InstanceID;
+  int idx = uMode == 2 ? uFirst + (gl_InstanceID >> 2) : uFirst + gl_InstanceID;
+  int tex = uMode == 2 ? uN + 4 * idx + (gl_InstanceID & 3) : idx;
   int r = idx / uCols;
   int c = idx - r * uCols;
   int corner = int(aCorner);
   vec2 k = vec2(float(corner & 1), float(corner >> 1));
   vec2 cellPos = vec2(uLeft + float(c) * uPitch.x, uGap + float(r - uTopRow) * uPitch.y + uTopOffset);
+  vec2 box = vec2(uCell);
+  if (uMode == 2) {
+    // A quadrant of the folder icon's body (see folderIcon): x 1.6..14.4, y 5.1..13.4 in 16ths of the cell.
+    float u = uCell / 16.0;
+    vec2 q = vec2(float(gl_InstanceID & 1), float((gl_InstanceID >> 1) & 1));
+    box = vec2(12.8 * u, 8.3 * u) * 0.5 - vec2(0.5 * u);
+    cellPos += vec2(1.6 * u, 5.1 * u) + q * (box + vec2(0.5 * u)) + vec2(0.25 * u);
+  }
   vec2 wh = vec2(1.0);
   vState = 0;
   vUV = vec3(0.0);
@@ -33,7 +42,11 @@ void main() {
     vState = 3;
     vUV = vec3(k, 0.0);
   } else {
-    uvec4 d = texelFetch(uData, ivec2(idx & ${DATA_WIDTH - 1}, idx / ${DATA_WIDTH}), 0);
+    uvec4 d = texelFetch(uData, ivec2(tex & ${DATA_WIDTH - 1}, tex / ${DATA_WIDTH}), 0);
+    if (uMode == 2 && d.x == 65535u) {
+      gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+      return;
+    }
     if (d.x == 65534u) {
       vState = 2;
     } else if (d.x != 65535u) {
@@ -45,8 +58,8 @@ void main() {
       vUV = vec3((s + vec2(0.5) + k * (wh - vec2(1.0))) / ${ATLAS}.0, float(d.x));
     }
   }
-  vec2 size = vState == 1 ? wh * (uCell / max(wh.x, wh.y)) : vec2(uCell);
-  vec2 pos = cellPos + (vec2(uCell) - size) * 0.5 + k * size;
+  vec2 size = vState == 1 ? wh * min(box.x / wh.x, box.y / wh.y) : box;
+  vec2 pos = cellPos + (box - size) * 0.5 + k * size;
   vLocal = k;
   gl_Position = vec4(pos.x / uView.x * 2.0 - 1.0, 1.0 - pos.y / uView.y * 2.0, 0.0, 1.0);
 }`;
@@ -104,6 +117,7 @@ function folderIcon(size) {
  * @property {number} topOffset topRow * pitchY minus the content y at the viewport top (<= 0)
  * @property {[number, number]} images visible image item range
  * @property {[number, number]} containers visible container item range
+ * @property {number} n number of listing items (preview children's data follows them)
  */
 
 export class Renderer {
@@ -125,7 +139,7 @@ export class Renderer {
     gl.useProgram(this.program);
     /** @type {Record<string, WebGLUniformLocation | null>} */
     this.u = {};
-    for (const name of ['uData', 'uFirst', 'uCols', 'uTopRow', 'uMode', 'uTopOffset', 'uCell', 'uLeft', 'uGap',
+    for (const name of ['uData', 'uFirst', 'uCols', 'uTopRow', 'uMode', 'uN', 'uTopOffset', 'uCell', 'uLeft', 'uGap',
       'uPitch', 'uView', 'uLayerSlot', 'uTex', 'uIcon', 'uPlaceholder']) {
       this.u[name] = gl.getUniformLocation(this.program, name);
     }
@@ -258,11 +272,14 @@ export class Renderer {
     gl.uniform2f(this.u.uPitch, L.pitchX, L.pitchY);
     gl.uniform2f(this.u.uView, p.cssWidth, p.cssHeight);
     gl.uniform4f(this.u.uPlaceholder, 0.16, 0.18, 0.22, 1);
-    for (const [mode, [first, end]] of /** @type {[number, [number, number]][]} */ ([[0, p.images], [1, p.containers]])) {
+    gl.uniform1i(this.u.uN, p.n);
+    const passes = /** @type {[number, [number, number], number][]} */ ([
+      [0, p.images, 1], [1, p.containers, 1], [2, p.containers, 4]]);
+    for (const [mode, [first, end], per] of passes) {
       if (end <= first) continue;
       gl.uniform1i(this.u.uMode, mode);
       gl.uniform1i(this.u.uFirst, first);
-      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, end - first);
+      gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, 4, (end - first) * per);
     }
   }
 }

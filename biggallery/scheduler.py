@@ -8,16 +8,20 @@ the source's device grants a permit, so a slow or hung share never holds up work
 Cold JPEGs wanted above EXIF_MAX_TIER first get a *preview* tile at EXIF_MAX_TIER, from the store or from a
 fast job that reads only the embedded EXIF preview; preview jobs dispatch before full decodes, so a screen of
 cold camera images is covered within a fraction of a second while the full-quality tiles follow.
+
+Folders and archives in the window get *previews*: the scheduler loads the container's listing (rescanning
+only if it changed), takes its first four direct images, and sends their tiles one tier below the target with
+``sub`` 1-4, followed by a count record. Preview lookups run at most PREVIEW_SCANS at a time, nearest first.
 """
 import asyncio
 import contextlib
 import logging
 
 from biggallery import vfs
-from biggallery.config import EXIF_MAX_TIER
+from biggallery.config import EXIF_MAX_TIER, PREVIEW_SCANS, TIERS
 from biggallery.executors import DeviceDown
 from biggallery.jobs import ERR_CRASH, ERR_IO, FMT_RAW, JobError, ThumbJob, ThumbResult
-from biggallery.tiles import ERROR_RECORD, Record
+from biggallery.tiles import ERROR_RECORD, FMT_COUNT, Record
 
 log = logging.getLogger(__name__)
 _LOOKUP_BATCH = 256
@@ -34,20 +38,29 @@ class _Job:
         self.waiters = []
         self.seen = set()
 
-    def add_waiter(self, session, stream, index):
-        marker = (id(session), stream, index)
+    def add_waiter(self, session, stream, index, sub=0):
+        marker = (id(session), stream, index, sub)
         if marker not in self.seen:
             self.seen.add(marker)
-            self.waiters.append((session, stream, index))
+            self.waiters.append((session, stream, index, sub))
 
     def live_waiters(self):
         self.waiters = [w for w in self.waiters if w[0].wants(w[1], w[2])]
-        self.seen = {(id(s), st, i) for s, st, i in self.waiters}
+        self.seen = {(id(s), st, i, sub) for s, st, i, sub in self.waiters}
         return self.waiters
 
     def rank(self):
-        hidden, distance = min((s.rank(i) for s, _, i in self.waiters), default=(True, 1 << 62))
+        hidden, distance = min((s.rank(i) for s, _, i, _ in self.waiters), default=(True, 1 << 62))
         return hidden, not self.preview, distance
+
+
+def child_tier(tier):
+    """Return the tier used for a container's preview children when the grid wants ``tier``.
+
+    :param int tier: target tier
+    :rtype: int
+    """
+    return TIERS[max(0, TIERS.index(tier) - 1)]
 
 
 class Scheduler:
@@ -60,9 +73,12 @@ class Scheduler:
     :param int pool_size: number of workers (bounds queued and in-flight jobs)
     """
 
-    def __init__(self, root, tiles, pool, executors, pool_size):
+    def __init__(self, root, tiles, pool, executors, pool_size, listings=None):
         self._root = root
         self._tiles = tiles
+        self._listings = listings
+        self._previews = []
+        self._previews_running = 0
         self._pool = pool
         self._ex = executors
         self._pool_size = pool_size
@@ -146,6 +162,12 @@ class Scheduler:
 
     async def _lookup(self, session, want, indices):
         listing, stream = want.listing, want.stream
+        containers = [i for i in indices if not listing.is_image(i)]
+        for index in containers:
+            self._previews.append((session, stream, index, self._listings.register(listing.child_location(index))))
+        indices = [i for i in indices if listing.is_image(i)]
+        if not indices:
+            return
         tier = stream[2]
         sources = [listing.source(self._root, i) for i in indices]
         names = [vfs.source_key(src) for src in sources]
@@ -177,7 +199,49 @@ class Scheduler:
             self._queue.append(job)
         return job
 
+    def _dispatch_previews(self):
+        if self._previews_running >= PREVIEW_SCANS or not self._previews:
+            return
+        live = [p for p in self._previews if p[0].wants(p[1], p[2])]
+        for session, stream, index, _ in self._previews:
+            if not session.wants(stream, index):
+                session.release(stream, index)
+        live.sort(key=lambda p: p[0].rank(p[2]))
+        room = PREVIEW_SCANS - self._previews_running
+        start, self._previews = live[:room], live[room:]
+        for item in start:
+            self._previews_running += 1
+            asyncio.ensure_future(self._preview(*item))
+
+    async def _preview(self, session, stream, index, loc_id):
+        try:
+            child = await self._listings.get_preview(loc_id)
+        except (OSError, vfs.SourceError):
+            child = None
+        except Exception:  # noqa: BLE001 - a failed preview must not stall the loop; it shows an empty folder
+            log.exception(f'preview of {loc_id} failed')
+            child = None
+        try:
+            if not session.wants(stream, index):
+                session.release(stream, index)
+                return
+            images = range(child.n_containers, min(len(child), child.n_containers + 4)) if child else range(0)
+            tier = child_tier(stream[2])
+            sources = [child.source(self._root, i) for i in images]
+            keys = [(vfs.source_key(src), tier) for src in sources]
+            records = await self._ex.run_cpu(self._tiles.lookup, keys) if keys else []
+            for sub, (src, key, record) in enumerate(zip(sources, keys, records), start=1):
+                if record is not None:
+                    session.offer(stream, index, record, tier=tier, sub=sub)
+                elif not self._tiles.recently_failed(key[0]):
+                    self._job(key, src, tier, False).add_waiter(session, stream, index, sub)
+            session.offer(stream, index, Record(len(sources), 0, FMT_COUNT, b''))
+        finally:
+            self._previews_running -= 1
+            self.wake()
+
     def _dispatch(self):
+        self._dispatch_previews()
         while self._inflight < self._pool_size and self._queue:
             ranked = []
             for job in self._queue:
@@ -230,12 +294,13 @@ class Scheduler:
             return
         if isinstance(result, ThumbResult):
             self._tiles.put(job.key[0], result.validator, result.tiles, result.origin)
-            by_tier = {t.tier: t for t in result.tiles}
-            for session, stream, index in job.waiters:
-                tile = by_tier[stream[2]]
-                if session.offer(stream, index, Record(tile.width, tile.height, FMT_RAW, tile.rgba)):
-                    session.note_served(stream, index, job.source, result.validator, check=False)
-                else:
+            tile = next(t for t in result.tiles if t.tier == job.tier)
+            record = Record(tile.width, tile.height, FMT_RAW, tile.rgba)
+            for session, stream, index, sub in job.waiters:
+                if session.offer(stream, index, record, tier=job.tier, sub=sub):
+                    if sub == 0:
+                        session.note_served(stream, index, job.source, result.validator, check=False)
+                elif sub == 0:
                     self.wasted_results += 1
                     session.release(stream, index)
             return
@@ -243,10 +308,10 @@ class Scheduler:
             log.info(f'cannot thumbnail {job.key[0]}: {result.message}')
         deterministic = self._tiles.put_error(job.key[0], result.validator, result.transient, healthy,
                                               result.message)
-        for session, stream, index in job.waiters:
+        for session, stream, index, sub in job.waiters:
             if deterministic:
-                session.offer(stream, index, ERROR_RECORD)
-            else:
+                session.offer(stream, index, ERROR_RECORD, tier=job.tier, sub=sub)
+            elif sub == 0:
                 session.release(stream, index)
 
     def _deliver_preview(self, job, result):
@@ -257,5 +322,5 @@ class Scheduler:
         self._tiles.put(job.key[0], result.validator, result.tiles, result.origin)
         tile = next(t for t in result.tiles if t.tier == EXIF_MAX_TIER)
         record = Record(tile.width, tile.height, FMT_RAW, tile.rgba)
-        for session, stream, index in job.waiters:
+        for session, stream, index, _ in job.waiters:
             session.offer(stream, index, record, tier=EXIF_MAX_TIER)

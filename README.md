@@ -1,0 +1,72 @@
+# biggallery
+
+A localhost photo browser for very large folders (tested with 100,000 images in one folder). A gdu-style
+drill-down list of folders sits on the left; the right pane is a thumbnail grid you can shrink until the
+whole folder fits on screen, and clicking an image shows it full size. Folders and ZIP/CBZ archives appear as
+folder tiles with up to four previews and open as virtual folders. The photo tree is never written to.
+
+## Setup
+
+Requires macOS and Python 3.12.
+
+```sh
+make up          # create ./venv and install requirements
+make browsers    # Playwright's Chromium and Firefox (only needed for the e2e and perf suites)
+```
+
+## Use
+
+```sh
+./venv/bin/python -m biggallery [PATH] [--cache-max 10G] [--lookahead-screens 1]
+```
+
+- `PATH` is the root (default: the current directory); you cannot navigate above it.
+- The server listens on `127.0.0.1` only, picks a free port starting at 8765 and prints the URL.
+- `--cache-max` caps the thumbnail cache (default 10 GiB). The cache is one SQLite file in
+  `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted.
+- `--lookahead-screens` is how many screens of thumbnails above and below the view are prepared; nothing
+  further away is ever generated.
+
+In the browser:
+
+| Action | Effect |
+|---|---|
+| Size slider | From "whole folder on screen" up to 256 px cells; names show from 64 px |
+| Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
+| Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
+| Left / Right | Previous / next image in the viewer |
+| Esc or Back | Close the viewer, back at the same scroll position |
+| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones |
+
+Supported images: JPEG, PNG, GIF, WebP, AVIF. Archives: ZIP and CBZ (stored or deflated members; nested
+archives are listed but cannot be opened). Hidden files, macOS junk (`._*`, `.DS_Store`, `__MACOSX`) and
+symlinks are never shown or followed.
+
+## How it stays fast
+
+- **Grid:** one WebGL2 canvas draws every visible cell with a single instanced draw per pass; cell positions
+  come from the instance index, and per-item tiles live in one texture array (tiers 8-512 px) with a small
+  data texture saying which slot holds each item's best tile. Scrolling only changes uniforms.
+- **Thumbnails:** generated on demand, visible first, in worker processes (pyvips, one decode per image for all
+  smaller tiers). Camera JPEGs first show their embedded EXIF preview, then the full-quality tile.
+- **Transport:** one WebSocket carries raw RGBA tiles in batched frames with credit-based flow control, so a
+  scroll never waits behind stale data; the browser never decodes thumbnails.
+- **Cache:** SQLite (WAL) on local disk, with listings persisted so a 100k folder on a network share reopens
+  instantly; files changed in place are detected and their tiles refreshed.
+- **Network shares:** each device gets a fixed number of in-flight operations; a share that stops responding
+  fails fast instead of stalling everything else.
+
+Design notes and measurements: `docs/spikes.md`.
+
+## Development
+
+```sh
+make test      # unit, API and WebSocket tests
+make e2e       # browser tests in Chromium and Firefox (HEADED=1 to watch)
+make lint      # flake8, 120 columns
+make fixture   # build .fixtures/ (100k small images, camera-style JPEGs, an edge-case tree)
+make perf      # performance suite against .fixtures (add --headed via the tools.perf CLI for real timings)
+```
+
+Headless browsers are fine for correctness, but frame timings are only meaningful headed with the screen
+unlocked (`./venv/bin/python -m tools.perf .fixtures --headed`).

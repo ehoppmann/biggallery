@@ -3,7 +3,7 @@
  * The thumbnail grid: native scrolling over a spacer, a sticky WebGL canvas plus label layer redrawn in one
  * requestAnimationFrame, wants sent to the server, and received tiles uploaded nearest-first.
  */
-import { REC_ERROR, REC_INVALIDATE, REC_PIXELS } from '../api.js';
+import { REC_COUNT, REC_ERROR, REC_INVALIDATE, REC_PIXELS } from '../api.js';
 import { Renderer } from './gl.js';
 import { Labels } from './labels.js';
 import {
@@ -91,7 +91,7 @@ export class Grid {
    */
   setListing(listing, size) {
     this.listing = listing;
-    this.cache.reset(listing.names.length);
+    this.cache.reset(listing.names.length, listing.nContainers);
     this.labels.invalidate();
     this.lastWantKey = '';
     const chosen = size(this.fitCell());
@@ -112,7 +112,7 @@ export class Grid {
     if (!old || old.loc !== listing.loc) return;
     const [anchor, anchorY] = this.scroller.scrollTop > 0 ? this.captureAnchor() : [-1, 0];
     const newToOld = matchByName(old, listing);
-    this.cache.remap(newToOld, listing.names.length);
+    this.cache.remap(newToOld, listing.names.length, listing.nContainers);
     this.labels.invalidate();
     this.listing = listing;
     this.lastWantKey = '';
@@ -231,7 +231,7 @@ export class Grid {
     const nc = listing.nContainers;
     this.renderer.draw({
       cssWidth: width, cssHeight: height, dpr: this.dpr, layout: L, topRow, topOffset: topRow * L.pitchY - top,
-      images: [Math.max(v0, nc), v1], containers: [v0, Math.min(v1, nc)],
+      images: [Math.max(v0, nc), v1], containers: [v0, Math.min(v1, nc)], n: L.n,
     });
     this.cache.markDrawn(v0, v1);
     this.labels.update(L, top, v0, v1, listing.names);
@@ -250,10 +250,12 @@ export class Grid {
    */
   maybeSendWant(tier, v0, v1, w0, w1) {
     const listing = /** @type {Listing} */ (this.listing);
-    const key = `${listing.loc}/${listing.gen}/${tier}/${this.layout.cols}/${v0}/${v1}`;
+    const stream = `${listing.loc}/${listing.gen}/${tier}/${this.layout.cols}`;
+    const key = `${stream}/${v0}/${v1}`;
     if (key === this.lastWantKey) return;
     const now = performance.now();
-    if (now - this.lastWantAt < WANT_INTERVAL_MS) {
+    // Scrolling sends at most one want per interval; a new folder, tier or column count goes out at once.
+    if (now - this.lastWantAt < WANT_INTERVAL_MS && this.lastWantKey.startsWith(`${stream}/`)) {
       if (!this.wantTimer) {
         this.wantTimer = window.setTimeout(() => { this.wantTimer = 0; this.schedule(); }, WANT_INTERVAL_MS);
       }
@@ -263,7 +265,8 @@ export class Grid {
     this.lastWantAt = now;
     const bits = new Uint8Array(Math.ceil((w1 - w0) / 8));
     for (let i = w0; i < w1; i++) {
-      if (listing.kinds.charCodeAt(i) === 105 && !this.cache.has(i, tier)) bits[(i - w0) >> 3] |= 1 << ((i - w0) & 7);
+      const kind = listing.kinds[i];
+      if (kind !== 'n' && !this.cache.has(i, tier)) bits[(i - w0) >> 3] |= 1 << ((i - w0) & 7);
     }
     let bin = '';
     for (let k = 0; k < bits.length; k += 0x8000) bin += String.fromCharCode.apply(null, Array.from(bits.subarray(k, k + 0x8000)));
@@ -295,14 +298,16 @@ export class Grid {
     }
     const ref = { bytes, remaining: frame.records.length, ack: (/** @type {number} */ b) => this.channel.ack(b) };
     for (const r of frame.records) {
-      if (r.sub === 0 && (r.kind === REC_PIXELS || r.kind === REC_ERROR)) {
-        this.cache.enqueue({ index: r.index, tier: frame.tier, w: r.w, h: r.h,
+      if (r.kind === REC_PIXELS || r.kind === REC_ERROR) {
+        this.cache.enqueue({ index: this.cache.virtual(r.index, r.sub), tier: frame.tier, w: r.w, h: r.h,
           pixels: r.kind === REC_PIXELS ? r.data : null, frame: ref });
         continue;
       }
-      if (r.sub === 0 && r.kind === REC_INVALIDATE) {
+      if (r.kind === REC_INVALIDATE) {
         this.cache.invalidate(r.index);
         this.lastWantKey = '';
+      } else if (r.kind === REC_COUNT) {
+        this.cache.setCount(r.index, r.w);
       }
       ref.remaining--;
     }
@@ -322,7 +327,7 @@ export class Grid {
   contextRestored() {
     this.renderer.init();
     this.cache.depth = this.renderer.depth;
-    this.cache.reset(this.listing ? this.listing.names.length : 0);
+    this.cache.reset(this.listing ? this.listing.names.length : 0, this.listing ? this.listing.nContainers : 0);
     this.resendWant();
   }
 
@@ -340,7 +345,13 @@ export class Grid {
       if (this.cache.data[i * 4] !== 0xffff) textured++;
       if (this.cache.has(i, tier)) atTarget++;
     }
-    return { ...this.stats, visible: [v0, v1], images, textured, atTarget, cell: L.cell, cols: L.cols, tier,
-      cache: this.cache.stats() };
+    let previews = 0, containers = 0;
+    for (let i = v0; i < Math.min(v1, this.listing ? this.listing.nContainers : 0); i++) {
+      if (kinds[i] === 'n') continue;
+      containers++;
+      if (this.cache.has(i, tier)) previews++;
+    }
+    return { ...this.stats, visible: [v0, v1], images, textured, atTarget, containers, previews, cell: L.cell,
+      cols: L.cols, tier, cache: this.cache.stats() };
   }
 }
