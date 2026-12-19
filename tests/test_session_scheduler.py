@@ -155,3 +155,33 @@ def test_error_records_count_against_the_ready_buffer():
     from biggallery.tiles import ERROR_RECORD
     assert ERROR_RECORD.wire_size >= 14
     assert CREDIT_BYTES > 0
+
+
+class PreviewPool:
+    def __init__(self):
+        self.jobs = []
+
+    async def run(self, job):
+        self.jobs.append(job)
+        tier = 64 if job.exif_only else job.max_tier
+        await asyncio.sleep(0.01 if job.exif_only else 0.05)
+        return ThumbResult((1, 1), [Tile(tier, 2, 2, b'\0' * 16, FMT_RAW, b'\0' * 16)],
+                           'exif' if job.exif_only else 'full')
+
+
+def test_cold_jpeg_gets_a_preview_tile_first():
+    async def scenario():
+        pool = PreviewPool()
+        ex = OnePermitPerDevice()
+        ex.try_acquire = lambda dev: (lambda: None)
+        sched = Scheduler('/r', TileStore(1 << 20), pool, ex, pool_size=4)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 256, (0, 1), (0, 1))
+        await sched._pull()
+        sched._dispatch()
+        await asyncio.sleep(0.2)
+        tiers = [item[1] for item in s._ready]
+        assert tiers == [64, 256]
+        assert pool.jobs[0].exif_only and not pool.jobs[1].exif_only
+    asyncio.run(scenario())

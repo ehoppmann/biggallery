@@ -39,15 +39,28 @@ class JobError(NamedTuple):
         return self.kind != ERR_DECODE
 
 
+SOURCE_FULL = 'full'
+SOURCE_EXIF = 'exif'
+
+
 class ThumbJob(NamedTuple):
-    """Make tiers up to ``max_tier`` for ``source``."""
+    """Make tiers up to ``max_tier`` for ``source``.
+
+    Tiers up to EXIF_MAX_TIER come from the embedded EXIF preview when there is one. With ``exif_only`` the job
+    never decodes the full image: it returns no tiles if there is no usable preview.
+    """
 
     source: vfs.FileSource
     max_tier: int
+    exif_only: bool = False
 
 
 class ThumbResult(NamedTuple):
-    """Tiles for every tier <= the requested one, largest first, with the source's validator."""
+    """Tiles for every tier <= the requested one, largest first, with the source's validator.
+
+    ``source`` says whether the pixels came from the full image or the EXIF preview.
+    """
 
     validator: tuple
     tiles: list
+    source: str = SOURCE_FULL

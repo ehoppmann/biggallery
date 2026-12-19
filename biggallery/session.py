@@ -27,6 +27,7 @@ class Want(NamedTuple):
     id: int
     stream: tuple
     listing: object
+    visible: tuple
     window: tuple
     center: int
     seq: int
@@ -114,7 +115,7 @@ class Session:
             self._queued = {i for i in self._queued if window[0] <= i < window[1]}
             self._drop_ready(lambda index: not window[0] <= index < window[1])
         center = (visible[0] + visible[1]) // 2
-        self.want = Want(want_id, stream, listing, window, center, seq)
+        self.want = Want(want_id, stream, listing, visible, window, center, seq)
         candidates = bitmap_indices(missing, win[0], window[0], window[1])
         self._order = (i for i in center_out_sorted(candidates, center) if self._needs(i))
         self._on_room()
@@ -163,13 +164,16 @@ class Session:
         return (not self.closed and want is not None and want.stream == stream
                 and want.window[0] <= index < want.window[1])
 
-    def distance(self, index):
-        """Return how far ``index`` is from the centre of the current view (for prioritising work).
+    def rank(self, index):
+        """Return ``(not visible, distance from the view centre)`` for prioritising work on ``index``.
 
         :param int index: item index
-        :rtype: int
+        :rtype: tuple
         """
-        return abs(index - self.want.center) if self.want is not None else 1 << 62
+        want = self.want
+        if want is None:
+            return 1, 1 << 62
+        return not want.visible[0] <= index < want.visible[1], abs(index - want.center)
 
     def offer(self, stream, index, record, tier=None):
         """Queue a tile (or cached error) for sending if it is still wanted.
@@ -279,12 +283,14 @@ class Session:
             queued, sent_seq = self._queued, self._sent_seq
         self._seq += 1
         records = []
+        target = tier == want.stream[2]
         for index, record in batch:
-            queued.discard(index)
+            if target:
+                queued.discard(index)
             if record.fmt == FMT_ERROR:
                 records.append((index, 0, protocol.REC_ERROR, 0, 0, b''))
             else:
                 records.append((index, 0, protocol.REC_PIXELS, record.width, record.height, next(pixels)))
-            if tier == want.stream[2]:
+            if target:
                 sent_seq[index] = self._seq
         return protocol.pack_frame(want.id, self._seq, tier, records)

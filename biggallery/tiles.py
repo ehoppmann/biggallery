@@ -8,7 +8,7 @@ from typing import NamedTuple
 from PIL import Image
 
 from biggallery.config import TRANSIENT_ERROR_TTL_S
-from biggallery.jobs import FMT_WEBP
+from biggallery.jobs import FMT_WEBP, SOURCE_EXIF, SOURCE_FULL
 from biggallery.protocol import RECORD
 
 FMT_ERROR = 2
@@ -16,12 +16,16 @@ _TRANSIENT_LIMIT = 2
 
 
 class Record(NamedTuple):
-    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP) or a cached error (``fmt`` FMT_ERROR, empty data)."""
+    """A stored tile (``fmt`` FMT_RAW / FMT_WEBP) or a cached error (``fmt`` FMT_ERROR, empty data).
+
+    ``source`` is SOURCE_FULL or SOURCE_EXIF (pixels from the embedded preview).
+    """
 
     width: int
     height: int
     fmt: int
     data: bytes
+    source: str = SOURCE_FULL
 
     @property
     def wire_size(self):
@@ -96,22 +100,26 @@ class TileStore:
             t = self._transient.get(source_key)
             return t is not None and time.monotonic() - t[2] < TRANSIENT_ERROR_TTL_S
 
-    def put(self, source_key, validator, tiles):
-        """Store every tile of a successful job.
+    def put(self, source_key, validator, tiles, source=SOURCE_FULL):
+        """Store every tile of a successful job. EXIF-preview tiles never replace full-image ones.
 
         :param str source_key: source key
         :param tuple validator: ``(size, mtime_ns)`` of the source when it was decoded
-        :param list tiles: :class:`biggallery.thumbs.Tile` objects
+        :param list tiles: :class:`biggallery.jobs.Tile` objects
+        :param str source: SOURCE_FULL or SOURCE_EXIF
         """
         with self._lock:
             self._errors.pop(source_key, None)
             self._transient.pop(source_key, None)
             for tile in tiles:
                 key = (source_key, tile.tier)
-                old = self._tiles.pop(key, None)
+                old = self._tiles.get(key)
                 if old is not None:
+                    if source == SOURCE_EXIF and old.source == SOURCE_FULL:
+                        continue
+                    del self._tiles[key]
                     self._bytes -= len(old.data)
-                self._tiles[key] = Record(tile.width, tile.height, tile.fmt, tile.stored)
+                self._tiles[key] = Record(tile.width, tile.height, tile.fmt, tile.stored, source)
                 self._bytes += len(tile.stored)
             while self._bytes > self._max_bytes and self._tiles:
                 _, old = self._tiles.popitem(last=False)

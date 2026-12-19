@@ -4,6 +4,7 @@ import errno
 import hashlib
 import re
 import socket
+import struct
 import unicodedata
 
 _DIGITS = re.compile(r'[0-9]+')
@@ -116,3 +117,103 @@ def bind_free_port(preferred, attempts=50):
         sock.listen(128)
         return sock
     raise OSError(errno.EADDRINUSE, f'no free port in {preferred}-{preferred + attempts - 1}')
+
+
+_SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
+_STANDALONE_MARKERS = frozenset({0x01, *range(0xD0, 0xD8)})
+
+
+def _tiff_ifd(tiff, offset, bo):
+    """Yield (tag, type, count, value_field_offset) for one IFD, stopping at the first out-of-range entry."""
+    if offset + 2 > len(tiff):
+        return
+    count = struct.unpack_from(f'{bo}H', tiff, offset)[0]
+    for i in range(min(count, 512)):
+        entry = offset + 2 + 12 * i
+        if entry + 12 > len(tiff):
+            return
+        tag, typ, n = struct.unpack_from(f'{bo}HHI', tiff, entry)
+        yield tag, typ, n, entry + 8
+
+
+def _next_ifd(tiff, offset, bo):
+    if offset + 2 > len(tiff):
+        return 0
+    count = struct.unpack_from(f'{bo}H', tiff, offset)[0]
+    pos = offset + 2 + 12 * count
+    return struct.unpack_from(f'{bo}I', tiff, pos)[0] if pos + 4 <= len(tiff) else 0
+
+
+def parse_exif(tiff):
+    """Read the orientation and the IFD1 JPEG thumbnail location from a TIFF-structured EXIF block.
+
+    :param bytes tiff: EXIF payload after the ``Exif\\0\\0`` header
+    :return: ``(orientation, thumb_offset, thumb_length)``; offsets are relative to ``tiff`` and None if absent
+    :rtype: tuple
+    """
+    if len(tiff) < 8 or tiff[:2] not in (b'II', b'MM'):
+        return 1, None, None
+    bo = '<' if tiff[:2] == b'II' else '>'
+    if struct.unpack_from(f'{bo}H', tiff, 2)[0] != 42:
+        return 1, None, None
+    ifd0 = struct.unpack_from(f'{bo}I', tiff, 4)[0]
+    orientation = 1
+    for tag, typ, n, value in _tiff_ifd(tiff, ifd0, bo):
+        if tag == 0x0112 and typ == 3 and n == 1:
+            orientation = struct.unpack_from(f'{bo}H', tiff, value)[0]
+    thumb_offset = thumb_length = None
+    ifd1 = _next_ifd(tiff, ifd0, bo)
+    if ifd1:
+        for tag, typ, n, value in _tiff_ifd(tiff, ifd1, bo):
+            if tag in (0x0201, 0x0202) and typ in (3, 4) and n == 1:
+                number = struct.unpack_from(f'{bo}I' if typ == 4 else f'{bo}H', tiff, value)[0]
+                if tag == 0x0201:
+                    thumb_offset = number
+                else:
+                    thumb_length = number
+    if thumb_offset is None or not thumb_length or thumb_offset + thumb_length > len(tiff):
+        thumb_offset = thumb_length = None
+    return orientation if 1 <= orientation <= 8 else 1, thumb_offset, thumb_length
+
+
+def jpeg_info(read):
+    """Walk a JPEG's marker segments up to its frame header without reading the compressed data.
+
+    :param read: ``read(offset, size) -> bytes`` (e.g. ``os.pread`` on a descriptor)
+    :return: ``{'width', 'height', 'orientation', 'thumbnail'}`` with the EXIF thumbnail's bytes (or None),
+        or None if this is not a JPEG or no frame header was found
+    :rtype: dict | None
+    """
+    if read(0, 2) != b'\xff\xd8':
+        return None
+    pos, orientation, thumbnail = 2, 1, None
+    for _ in range(256):
+        head = read(pos, 4)
+        if len(head) < 2 or head[0] != 0xFF:
+            return None
+        marker = head[1]
+        if marker == 0xFF:
+            pos += 1
+            continue
+        if marker in _STANDALONE_MARKERS:
+            pos += 2
+            continue
+        if len(head) < 4 or marker in (0xD9, 0xDA):
+            return None
+        length = struct.unpack_from('>H', head, 2)[0]
+        if length < 2:
+            return None
+        if marker == 0xE1 and thumbnail is None:
+            data = read(pos + 4, length - 2)
+            if data[:6] == b'Exif\0\0':
+                orientation, offset, size = parse_exif(data[6:])
+                if offset is not None:
+                    thumbnail = data[6 + offset:6 + offset + size]
+        elif marker in _SOF_MARKERS:
+            frame = read(pos + 4, 5)
+            if len(frame) < 5:
+                return None
+            height, width = struct.unpack_from('>HH', frame, 1)
+            return {'width': width, 'height': height, 'orientation': orientation, 'thumbnail': thumbnail}
+        pos += 2 + length
+    return None
