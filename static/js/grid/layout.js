@@ -7,10 +7,12 @@
 export const TIERS = [8, 16, 32, 64, 128, 256, 512];
 export const MIN_CELL = 2;
 export const MAX_CELL = 256;
-export const LABEL_MIN_CELL = 64;
+export const LABEL_MIN_CELL = 140;
 export const LABEL_HEIGHT = 18;
 /** Browsers cap element heights (Firefox ~17.9M px); beyond this the scrollbar maps proportionally. */
 export const MAX_SCROLL_PX = 15_000_000;
+/** The size slider runs from 0 (everything fits on screen) to SLIDER_MAX (MAX_CELL), logarithmically. */
+export const SLIDER_MAX = 1000;
 const UPSCALE_ALLOWED = 1.25;
 
 /**
@@ -71,6 +73,28 @@ export function fitAllCell(n, width, height) {
     if (computeLayout(n, width, mid).contentHeight <= height) lo = mid; else hi = mid;
   }
   return lo;
+}
+
+/**
+ * The cell size for size-slider position `value`, given the size `fit` at which everything fits.
+ * @param {number} value 0..SLIDER_MAX
+ * @param {number} fit
+ * @returns {{cell: number, fit: boolean}}
+ */
+export function sliderToCell(value, fit) {
+  if (value <= 0 || fit >= MAX_CELL) return { cell: fit, fit: true };
+  return { cell: fit * Math.pow(MAX_CELL / fit, value / SLIDER_MAX), fit: false };
+}
+
+/**
+ * The slider position closest to cell size `cell` (inverse of sliderToCell; 0 when everything fits at MAX_CELL).
+ * @param {number} cell
+ * @param {number} fit
+ * @returns {number}
+ */
+export function cellToSlider(cell, fit) {
+  if (fit >= MAX_CELL || cell <= fit) return 0;
+  return Math.min(SLIDER_MAX, Math.round(SLIDER_MAX * Math.log(cell / fit) / Math.log(MAX_CELL / fit)));
 }
 
 /**

@@ -9,7 +9,8 @@
  */
 import { Channel, PROTOCOL_VERSION, fetchListing, openChild, recheck } from './api.js';
 import { Grid } from './grid/grid.js';
-import { MAX_CELL } from './grid/layout.js';
+import { isPinch, pinchFactor } from './gestures.js';
+import { MAX_CELL, cellToSlider, sliderToCell } from './grid/layout.js';
 import { Sidebar } from './sidebar.js';
 import { Viewer } from './viewer.js';
 
@@ -213,14 +214,12 @@ async function open(index) {
 }
 
 /**
- * Map the slider position to a cell size: 0 fits everything on screen, 1000 is the largest size.
- * @param {number} fit cell size at which everything fits
+ * The cell size the slider asks for, given the size at which everything fits.
+ * @param {number} fit
  * @returns {{cell: number, fit: boolean}}
  */
 function sliderSize(fit) {
-  const v = Number(slider.value);
-  if (v === 0 || fit >= MAX_CELL) return { cell: fit, fit: true };
-  return { cell: fit * Math.pow(MAX_CELL / fit, v / 1000), fit: false };
+  return sliderToCell(Number(slider.value), fit);
 }
 
 /** @returns {ViewRef} the view named by the URL hash (plus the name remembered in history, if any) */
@@ -230,6 +229,16 @@ function hashRef() {
   return { loc: loc || 'root', gen, index: index ? Number(index) : undefined, name };
 }
 
+// Pinches over the right pane never zoom the page: over the grid they resize the thumbnails (the viewer handles
+// its own); ordinary wheel scrolling stays native.
+/** @type {HTMLElement} */ (document.getElementById('right')).addEventListener('wheel', (ev) => {
+  if (!isPinch(ev)) return;
+  ev.preventDefault();
+  if (viewer.isOpen || !state.listing) return;
+  const { cell } = grid.zoomBy(pinchFactor(ev), ev.clientX, ev.clientY);
+  const fit = grid.fitCell();
+  if (fit < MAX_CELL) slider.value = String(cellToSlider(cell, fit));
+}, { passive: false });
 slider.addEventListener('input', () => {
   const { cell, fit } = sliderSize(grid.fitCell());
   grid.setCell(cell, fit);
