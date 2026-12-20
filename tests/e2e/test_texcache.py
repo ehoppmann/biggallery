@@ -132,3 +132,25 @@ def test_reset_counts_asks_again_but_keeps_drawing(app_page):
       c.resetCounts();
       return [before, c.has(0, 128), c.data[n * 4] !== m.NONE];''')
     assert result == [True, False, True]
+
+
+def test_the_newest_queued_tile_of_a_child_wins(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(4), n = 10, child = n;
+      c.reset(n, 2); c.setTarget(256); c.setView(0, n, 0, n);
+      c.enqueue(tile(child, 64, frame(1, 1, acks)));
+      c.enqueue(tile(child, 128, frame(2, 1, acks)));
+      c.process(50, 0, 0, n);
+      return [c.layerTier[c.data[child * 4]], acks];''')
+    assert result == [128, [1, 2]]
+
+
+def test_dropping_a_queued_child_acknowledges_its_frame(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(4), n = 10;
+      c.reset(n, 2); c.setTarget(128); c.setView(0, n, 0, n);
+      c.enqueue(tile(n + 3, 64, frame(7, 1, acks)));
+      c.setCount(0, 2);
+      c.process(50, 0, 0, n);
+      return [acks, c.data[(n + 3) * 4] === m.NONE, c.pending.length];''')
+    assert result == [[7], True, 0]

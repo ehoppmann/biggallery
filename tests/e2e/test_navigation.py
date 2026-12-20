@@ -130,3 +130,4 @@ def test_folder_tiles_fill_from_subfolders_and_r_rechecks_them(page, live_server
     labelled(9, (200, 150)).jpegsave(str(root / 'empty' / 'new.jpg'), Q=70)
     page.keyboard.press('r')
     page.wait_for_function(f"{counts} === '[1,3]'")
+    page.wait_for_function('(() => { const c = window.__bg.grid.cache; return c.data[c.n * 4] !== 0xffff; })()')

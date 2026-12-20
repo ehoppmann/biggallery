@@ -147,6 +147,9 @@ export class TexCache {
    */
   enqueue(tile) {
     const t = TIERS.indexOf(tile.tier);
+    // A preview child keeps one tier, so its newest arrival replaces any older queued tile (uploads run
+    // nearest-first, which would otherwise place the older one last).
+    if (tile.index >= this.n && tile.index < this.total) this.dropPending(tile.index);
     if (t >= 0 && tile.index < this.total) this.pendingMark[t][tile.index] = 1;
     this.pending.push(tile);
     this.orderedFor = NaN;
@@ -382,15 +385,22 @@ export class TexCache {
    */
   forget(v) {
     for (let t = 0; t < TIERS.length; t++) this.freeSlot(t, v);
-    if (this.pendingMark.some((marks) => marks[v])) {
-      this.pending = this.pending.filter((tile) => {
-        if (tile.index !== v) return true;
-        this.settle(tile);
-        return false;
-      });
-    }
+    this.dropPending(v);
     this.broken[v] = 0;
     this.refresh(v);
+  }
+
+  /**
+   * Drop (and acknowledge) the queued uploads of virtual item `v`.
+   * @param {number} v
+   */
+  dropPending(v) {
+    if (!this.pendingMark.some((marks) => marks[v])) return;
+    this.pending = this.pending.filter((tile) => {
+      if (tile.index !== v) return true;
+      this.settle(tile);
+      return false;
+    });
   }
 
   /**
