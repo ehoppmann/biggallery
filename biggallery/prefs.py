@@ -18,7 +18,7 @@ def load(path):
     """
     try:
         with open(path, encoding='utf-8') as fp:
-            data = yaml.safe_load(fp)
+            data = yaml.load(fp, Loader=yaml.BaseLoader)  # every value as text: no YAML 1.1 number surprises
     except FileNotFoundError:
         return {}
     except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
@@ -31,13 +31,16 @@ def load(path):
 
 
 def save(path, updates):
-    """Merge ``updates`` into the stored preferences, keeping every other setting in the file.
+    """Merge ``updates`` into the stored preferences, keeping every other setting in the file. The file is rewritten
+    (losing comments) only if a value changes.
 
     :param str path: preferences file
-    :param dict updates: settings to store
+    :param dict updates: settings to store, as text
     :raises PrefsError: if the existing file cannot be read
     :raises OSError: if the file cannot be written
     """
     data = load(path)
+    if all(data.get(k) == v for k, v in updates.items()):
+        return
     data.update(updates)
     write_atomic(path, yaml.safe_dump(data, default_flow_style=False).encode())

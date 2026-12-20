@@ -126,12 +126,14 @@ def write_atomic(path, data):
     """Replace the file at ``path`` with ``data`` in one step, creating its directory if needed.
 
     The data goes to a uniquely named temporary file next to ``path`` first, so concurrent writers never see or
-    leave a partial file.
+    leave a partial file. A symlink at ``path`` is followed (its target is replaced); the new file is readable by
+    its owner only.
 
     :param str path: destination file
     :param bytes data: new contents
     """
-    directory = os.path.dirname(os.path.abspath(path))
+    path = os.path.realpath(path)
+    directory = os.path.dirname(path)
     os.makedirs(directory, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=directory, prefix='.tmp-')
     try:

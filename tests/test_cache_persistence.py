@@ -62,6 +62,7 @@ def test_eviction_removes_the_least_recently_used_first(tmp_path):
     assert store.lookup([('/a.jpg', 256)])[0] is not None
     assert cache.flush()
     put('/c.jpg', 2200 * 1024)
+    # The writer runs eviction after acknowledging a flush, so the second flush waits for it.
     assert cache.flush() and cache.flush()
     assert cache.evictions >= 1
     assert [row is not None for row in cache.get_tiles([('/a.jpg', 256), ('/b.jpg', 256), ('/c.jpg', 256)])] == [

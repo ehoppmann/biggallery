@@ -33,7 +33,7 @@ def _cache_max(ap, given, prefs_path):
     if saved is None:
         return DEFAULT_CACHE_MAX
     try:
-        return parse_size(str(saved))
+        return parse_size(str(saved))  # text, or a list or mapping written by hand
     except ValueError:
         ap.error(f'{prefs_path}: cache_max: not a size: {saved!r}')
 
@@ -78,7 +78,8 @@ def main(argv=None):
     sock = bind_free_port(DEFAULT_PORT)
     port = sock.getsockname()[1]
     app = create_app(settings, port)
-    print(f'biggallery: serving {settings.root}\n  open http://127.0.0.1:{port}/', flush=True)
+    print(f'biggallery: serving {settings.root} (thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
+          f'  open http://127.0.0.1:{port}/', flush=True)
     config = uvicorn.Config(app, ws_per_message_deflate=False, log_level='warning', lifespan='on')
     uvicorn.Server(config).run(sockets=[sock])
     return 0

@@ -1,4 +1,5 @@
 import os
+import pathlib
 
 import pytest
 
@@ -32,7 +33,7 @@ def test_save_merges_and_creates_the_directory(tmp_path):
 def test_a_given_cache_max_is_saved_as_typed_and_used_later(tmp_path):
     path = str(tmp_path / 'config.yaml')
     assert settings_from_args([str(tmp_path), '--cache-max', '512MiB'], path).cache_max == 512 * 1024 ** 2
-    assert open(path).read() == 'cache_max: 512MiB\n'
+    assert pathlib.Path(path).read_text() == 'cache_max: 512MiB\n'
     assert settings_from_args([str(tmp_path)], path).cache_max == 512 * 1024 ** 2
     assert settings_from_args([str(tmp_path), '--cache-max', '1G'], path).cache_max == 1024 ** 3
     assert settings_from_args([str(tmp_path)], path).cache_max == 1024 ** 3
@@ -59,7 +60,27 @@ def test_bad_sizes_exit_with_an_error(tmp_path, capsys, argv_extra, saved, messa
     path.write_text(saved)
     with pytest.raises(SystemExit):
         settings_from_args([str(tmp_path), *argv_extra], str(path))
-    assert message in capsys.readouterr().err
+    assert message in capsys.readouterr().err and path.read_text() == saved
+
+
+def test_yaml_number_forms_are_read_as_text(tmp_path):
+    path = tmp_path / 'config.yaml'
+    path.write_text('cache_max: 010\n')
+    assert settings_from_args([str(tmp_path)], str(path)).cache_max == 10
+
+
+def test_an_unchanged_value_does_not_rewrite_the_file(tmp_path):
+    path = tmp_path / 'config.yaml'
+    path.write_text('# mine\ncache_max: 2G\n')
+    settings_from_args([str(tmp_path), '--cache-max', '2G'], str(path))
+    assert path.read_text() == '# mine\ncache_max: 2G\n'
+
+
+def test_a_corrupt_file_is_left_alone_when_a_cap_is_given(tmp_path, capsys):
+    path = tmp_path / 'config.yaml'
+    path.write_text('cache_max: [unclosed')
+    assert settings_from_args([str(tmp_path), '--cache-max', '2G'], str(path)).cache_max == 2 * 1024 ** 3
+    assert 'not saved' in capsys.readouterr().err and path.read_text() == 'cache_max: [unclosed'
 
 
 def test_a_save_failure_only_warns(tmp_path, capsys):
