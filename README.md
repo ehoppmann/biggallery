@@ -6,7 +6,7 @@ It serves a folder list on the left and a zoomable thumbnail grid on the right a
 
 
 ## AI Notice
-This is shared since it may be a useful utility, but is not intended to represent the quality of my profressional work: this was vibe coded with LLMs, which would not meet my professional standards. For a more important project, while my work style may involve LLM assistance, work is usually a mix of hand crafted critical / inner loop code and LLM code for less important bits, and ultimately every line being is carefully reviewed and edited by me before any commits occur.
+This is shared since it may be a useful utility, but is not intended to represent the quality of my profressional work: this was vibe coded with LLMs, which would not meet my professional standards. For a more important project, while my work style may involve LLM assistance, work is usually a mix of hand crafted critical / inner loop code and LLM code for less important bits, and ultimately every line is carefully reviewed and edited by me before any commits occur.
 
 ## Features
 
