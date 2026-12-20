@@ -106,6 +106,9 @@ def _timed(page, predicate, timeout_s=300, action=''):
     }}''')
 
 
+SCROLL_TOP = "document.querySelector('.grid-scroller').scrollTop"
+
+
 def _frame_gaps(page, drive):
     # rAF intervals in the page while ``drive()`` scrolls the grid.
     page.evaluate(GAPS_START)
@@ -114,12 +117,13 @@ def _frame_gaps(page, drive):
 
 
 def _wheel(page, events=120, delta=400):
-    # Real (trusted) wheel input, so it goes through the page's non-passive wheel listener like a trackpad does.
-    box = page.locator('.grid-scroller').bounding_box()
-    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    # Trusted wheel input, so it passes the page's non-passive wheel listener. 400 px about 60 times a second is a
+    # fast mouse-wheel flick: no trackpad phases or momentum. Returns how far the grid scrolled.
+    start = page.evaluate(SCROLL_TOP)
     for _ in range(events):
         page.mouse.wheel(0, delta)
         time.sleep(0.016)
+    return page.evaluate(SCROLL_TOP) - start
 
 
 def _cell(cell=None, fit=False):
@@ -156,9 +160,14 @@ def run_a100k(p, browser_name, headed, root, results):
         _timed(page, PAINTED)
         gaps = _frame_gaps(page, lambda: page.evaluate(DRAG_SCROLLBAR, 120))
         results['A rAF gap while dragging end to end, p99 (ms, target < 33)'] = gaps['p99']
-        page.evaluate("document.querySelector('.grid-scroller').scrollTop = 0")
-        gaps = _frame_gaps(page, lambda: _wheel(page))
+        page.evaluate(f'{SCROLL_TOP} = 0')
+        _timed(page, PAINTED)
+        box = page.locator('.grid-scroller').bounding_box()
+        page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+        scrolled = []
+        gaps = _frame_gaps(page, lambda: scrolled.append(_wheel(page)))
         results['A rAF gap while wheel-scrolling, p99 (ms, target < 33)'] = gaps['p99']
+        results['A wheel-scrolled distance (px)'] = scrolled[0]
         results['A cold fit-all fully textured (s)'] = _timed(page, PAINTED, 900, _cell(fit=True))
         page.reload()
         page.wait_for_function(LISTED, timeout=60000)

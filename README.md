@@ -7,7 +7,7 @@ folder tiles with up to four previews and open as virtual folders. The photo tre
 
 A folder tile shows the folder's own images first (natural order); if it has fewer than four, it takes images
 from its subfolders and archives in the order they are listed: a subfolder gives the images directly inside it,
-an archive what its own tile shows (its top-level images, else those in its inner folders, so comics show their
+an archive what its own tile shows (its top-level images, then those in its inner folders, so comics show their
 first pages). At most 16 subfolders and archives are looked into per tile. Archive tiles are remembered across
 runs while the archive is unchanged; folder tiles are worked out once per run and redone when anything they were
 taken from changes.
@@ -32,22 +32,23 @@ make browsers    # Playwright's Chromium and Firefox (only needed for the e2e an
 - `--cache-max` caps the thumbnail cache (default 20 GiB). A value you pass is saved to
   `~/Library/Preferences/biggallery/config.yaml` (`cache_max: 20G`) and used by later runs that pass none. The
   cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries
-  are evicted (use times are recorded at most once an hour) down to 90% of the cap.
+  are evicted (use times are recorded at most once an hour) down to 90% of the cap. If the file cannot be read,
+  biggallery stops with an error naming it: fix or delete it.
 - `--lookahead-screens` is how many screens of thumbnails above and below the view are prepared; nothing
   further away is ever generated.
 
-In the browser:
+In the browser (pinches work in Chrome and Firefox; Ctrl/Cmd + scroll wheel does the same):
 
 | Action | Effect |
 |---|---|
 | Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 140 px. A pinch keeps the thumbnail under your fingers at the same height |
 | Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
 | Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
-| Pinch in the viewer | Zoom about your fingers, up to 4 screen pixels per image pixel; two-finger scroll or drag pans |
-| Double-click in the viewer | Toggle fit and 100% (one image pixel per screen pixel) |
+| Pinch in the viewer | Zoom about your fingers, up to 4 screen pixels per image pixel; while zoomed, two-finger scroll or drag pans |
+| Double-click in the viewer | Toggle fit and 100% (one image pixel per screen pixel; the maximum zoom if the fitted image is already that large) |
 | Left / Right | Previous / next image in the viewer (back at fit) |
 | Esc or Back | Close the viewer, back at the same scroll position |
-| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones and folder tiles |
+| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones, and re-check which images folder tiles show |
 
 Supported images: JPEG, PNG, GIF, WebP, AVIF. Archives: ZIP and CBZ (stored or deflated members; nested
 archives are listed but cannot be opened). Hidden files, macOS junk (`._*`, `.DS_Store`, `__MACOSX`) and
