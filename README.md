@@ -126,3 +126,11 @@ Headless browsers are fine for correctness tests. For meaningful frame timings, 
 ```sh
 ./venv/bin/python -m tools.perf .fixtures --headed
 ```
+
+## Acknowledgments
+
+Inspired by [cartossin/goodgallery](https://github.com/cartossin/goodgallery).
+
+## License
+
+Released under the [MIT License](LICENSE).
