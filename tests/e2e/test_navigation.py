@@ -116,3 +116,17 @@ def test_previews_paint_and_archives_browse(page, live_server, tree):
     assert page.text_content('#status').startswith('page_1.jpg')
     page.keyboard.press('Escape')
     page.wait_for_function("document.getElementById('viewer').hidden")
+
+
+def test_folder_tiles_fill_from_subfolders_and_r_rechecks_them(page, live_server, tmp_path):
+    root = tmp_path / 'parents'
+    (root / 'years' / '2023').mkdir(parents=True)
+    (root / 'empty').mkdir()
+    for n in range(1, 4):
+        labelled(n, (200, 150)).jpegsave(str(root / 'years' / '2023' / f'img_{n}.jpg'), Q=70)
+    page.goto(live_server(root))
+    counts = '(window.__bg.state.listing ? JSON.stringify(Array.from(window.__bg.grid.cache.childCount)) : "")'
+    page.wait_for_function(f"{counts} === '[0,3]'")
+    labelled(9, (200, 150)).jpegsave(str(root / 'empty' / 'new.jpg'), Q=70)
+    page.keyboard.press('r')
+    page.wait_for_function(f"{counts} === '[1,3]'")

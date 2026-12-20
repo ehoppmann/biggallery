@@ -84,3 +84,51 @@ def test_previews_keep_flowing_while_scrolling(app_page):
       }
       return placed;''')
     assert placed == 30 * 720
+
+
+def test_a_new_preview_child_replaces_an_old_choice_at_another_tier(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(4), n = 10, child = n + 0;
+      c.reset(n, 2); c.setTarget(128); c.setView(0, n, 0, n);
+      const tier = (v) => c.layerTier[c.data[v * 4]];
+      c.enqueue(tile(child, 128, frame(1, 1, acks))); c.process(50, 0, 0, n);
+      const before = tier(child);
+      c.enqueue(tile(child, 64, frame(1, 1, acks))); c.process(50, 0, 0, n);
+      return [before, tier(child), c.itemSlot[4][child]];''')
+    assert result == [128, 64, -1]
+
+
+def test_a_child_that_cannot_be_placed_keeps_its_old_tile(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(1), n = 10, child = n + 1;
+      c.reset(n, 2); c.setTarget(128); c.setView(0, n, 0, n);
+      c.enqueue(tile(child, 128, frame(1, 1, acks))); c.process(50, 0, 0, n);
+      c.enqueue(tile(child, 64, frame(1, 1, acks))); c.process(50, 0, 0, n);
+      return [c.layerTier[c.data[child * 4]], acks.length];''')
+    assert result == [128, 2]
+
+
+def test_a_shorter_choice_drops_the_extra_children(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(4), n = 10;
+      c.reset(n, 2); c.setTarget(128); c.setView(0, n, 0, n);
+      const f = frame(1, 4, acks);
+      for (let s = 0; s < 4; s++) c.enqueue(tile(n + 4 + s, 64, f));
+      c.process(50, 1, 0, n);
+      c.setCount(1, 4);
+      const full = c.has(1, 128);
+      c.setCount(1, 2);
+      return [full, c.has(1, 128), [0, 1, 2, 3].map((s) => c.data[(n + 4 + s) * 4] !== m.NONE)];''')
+    assert result == [True, True, [True, True, False, False]]
+
+
+def test_reset_counts_asks_again_but_keeps_drawing(app_page):
+    result = run(app_page, '''
+      const acks = [], c = make(4), n = 10;
+      c.reset(n, 2); c.setTarget(128); c.setView(0, n, 0, n);
+      c.enqueue(tile(n, 64, frame(1, 1, acks))); c.process(50, 0, 0, n);
+      c.setCount(0, 1);
+      const before = c.has(0, 128);
+      c.resetCounts();
+      return [before, c.has(0, 128), c.data[n * 4] !== m.NONE];''')
+    assert result == [True, False, True]

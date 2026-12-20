@@ -125,12 +125,20 @@ export class TexCache {
   }
 
   /**
-   * Record how many preview children container `index` has.
+   * Record how many preview children container `index` has; children past `count` (left from an earlier, longer
+   * choice) are dropped.
    * @param {number} index
    * @param {number} count
    */
   setCount(index, count) {
-    if (index < this.nContainers) this.childCount[index] = count;
+    if (index >= this.nContainers) return;
+    this.childCount[index] = count;
+    for (let s = count; s < 4; s++) this.forget(this.n + 4 * index + s);
+  }
+
+  /** Make every container's children count as unknown so they are asked for again; drawn children stay. */
+  resetCounts() {
+    this.childCount.fill(-1);
   }
 
   /**
@@ -218,7 +226,12 @@ export class TexCache {
     /** @type {Uint16Array} */ (this.slotW[layer])[slot] = tile.w;
     /** @type {Uint16Array} */ (this.slotH[layer])[slot] = tile.h;
     this.itemSlot[t][tile.index] = ref;
-    if (tile.tier === this.target && this.target > PREVIEW_TIER) this.freeSlot(TIERS.indexOf(PREVIEW_TIER), tile.index);
+    if (tile.index >= this.n) {
+      // A preview child keeps one tier: an older choice at another tier must not outrank it in refresh().
+      for (let k = 0; k < TIERS.length; k++) if (k !== t) this.freeSlot(k, tile.index);
+    } else if (tile.tier === this.target && this.target > PREVIEW_TIER) {
+      this.freeSlot(TIERS.indexOf(PREVIEW_TIER), tile.index);
+    }
     this.refresh(tile.index);
   }
 
@@ -360,15 +373,24 @@ export class TexCache {
    * @param {number} index
    */
   invalidate(index) {
-    if (index >= this.n) return;
-    for (let t = 0; t < TIERS.length; t++) this.freeSlot(t, index);
-    this.pending = this.pending.filter((tile) => {
-      if (tile.index !== index) return true;
-      this.settle(tile);
-      return false;
-    });
-    this.broken[index] = 0;
-    this.refresh(index);
+    if (index < this.n) this.forget(index);
+  }
+
+  /**
+   * Drop every tier, the broken mark and the queued uploads of virtual item `v`.
+   * @param {number} v
+   */
+  forget(v) {
+    for (let t = 0; t < TIERS.length; t++) this.freeSlot(t, v);
+    if (this.pendingMark.some((marks) => marks[v])) {
+      this.pending = this.pending.filter((tile) => {
+        if (tile.index !== v) return true;
+        this.settle(tile);
+        return false;
+      });
+    }
+    this.broken[v] = 0;
+    this.refresh(v);
   }
 
   /**

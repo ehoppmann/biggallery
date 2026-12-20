@@ -152,9 +152,10 @@ export class Grid {
     this.scroller.style.overflowY = frozen ? 'hidden' : '';
   }
 
-  /** Forget failed tiles and ask for everything missing again (after the user asked to re-check). */
+  /** Forget failed tiles, ask for every container's previews again and for everything missing (re-check). */
   recheck() {
     this.cache.clearBroken();
+    this.cache.resetCounts();
     this.resendWant();
   }
 
