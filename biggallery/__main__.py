@@ -2,88 +2,81 @@
 import argparse
 import os
 import sys
+from typing import Callable, NamedTuple
 
 os.environ.setdefault('VIPS_CONCURRENCY', '1')
 
 import uvicorn  # noqa: E402
 
 from biggallery import configfile, vfs  # noqa: E402
-from biggallery.config import (  # noqa: E402
-    DEFAULT_CACHE_MAX, DEFAULT_LOOKAHEAD_SCREENS, DEFAULT_NAMES_FROM, DEFAULT_PORT, Settings)
+from biggallery.config import DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
-from biggallery.utils import bind_free_port, parse_size  # noqa: E402
+from biggallery.utils import bind_free_port, non_negative, parse_size  # noqa: E402
 
 CONFIG_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
 
 
-def _non_negative(kind):
-    def parse(text):
-        try:
-            value = kind(text)
-        except ValueError:
-            raise ValueError(f'not a number: {text!r}') from None
-        if value < 0:
-            raise ValueError(f'must not be negative: {text!r}')
-        return value
-    return parse
+class Option(NamedTuple):
+    """A command-line option; the config file may set it under :attr:`key`, which is also the Settings field."""
+
+    flag: str
+    metavar: str
+    parse: Callable
+    default: str  # written as in the config file
+    help: str
+
+    @property
+    def key(self):
+        """The config-file key: the flag's name with underscores (``--cache-max`` -> ``cache_max``).
+
+        :rtype: str
+        """
+        return self.flag[2:].replace('-', '_')
 
 
-# Every option can also be set in the config file under its name with underscores (``cache_max: 20G``); a value
-# given on the command line wins, and the built-in default applies to whatever neither sets. The key is also the
-# Settings field. config.yaml.example and README.md document every option (a test keeps them in step).
+# config.yaml.example and README.md document every option with its default (a test keeps them in step).
 OPTIONS = (
-    ('--cache-max', parse_size, DEFAULT_CACHE_MAX, 'thumbnail cache cap, e.g. 20G (default 20G)'),
-    ('--lookahead-screens', _non_negative(float), DEFAULT_LOOKAHEAD_SCREENS,
-     'screens of thumbnails prepared above and below the viewport (default 1)'),
-    ('--names-from', _non_negative(int), DEFAULT_NAMES_FROM,
-     'show file names under thumbnails from this cell size, in CSS px (default 120; above 256, never)'),
+    Option('--cache-max', 'SIZE', parse_size, '20G', 'thumbnail cache cap (K/M/G/T, binary)'),
+    Option('--lookahead-screens', 'N', non_negative(float), '1',
+           'screens of thumbnails prepared above and below the view'),
+    Option('--names-from', 'PX', non_negative(int), '120',
+           'show file names under thumbnails from this cell size in CSS px (above 256: never)'),
 )
 
 
-def option_key(flag):
-    """Return the config-file key (and Settings field) of a command-line option.
-
-    :param str flag: e.g. ``--cache-max``
-    :return: e.g. ``cache_max``
-    :rtype: str
-    """
-    return flag[2:].replace('-', '_')
-
-
 def settings_from_args(argv, config_path):
-    """Resolve the settings from the command line, then the config file, then the built-in defaults.
+    """Resolve the settings: the command line wins over the config file, which wins over the defaults.
 
     :param list argv: arguments (``None`` for ``sys.argv[1:]``)
-    :param str config_path: config file (it need not exist)
+    :param str config_path: config file (it need not exist; it is only ever read)
     :return: the settings
     :rtype: Settings
     """
     ap = argparse.ArgumentParser(prog='biggallery', description='Browse a folder tree of images in the browser.',
                                  epilog=f'Every option can also be set in {config_path} (see config.yaml.example).')
     ap.add_argument('path', nargs='?', default='.', help='root folder (default: current directory)')
-    for flag, _, _, help_text in OPTIONS:
-        ap.add_argument(flag, help=help_text)
+    for option in OPTIONS:
+        ap.add_argument(option.flag, metavar=option.metavar, help=f'{option.help} (default {option.default})')
     args = ap.parse_args(argv)
     try:
-        config = configfile.load(config_path)
+        from_file = configfile.load(config_path)
     except configfile.ConfigError as exc:
         ap.error(str(exc))
-    known = [option_key(flag) for flag, *_ in OPTIONS]
-    unknown = sorted(set(config) - set(known))
+    known = [option.key for option in OPTIONS]
+    unknown = sorted(set(from_file) - set(known))
     if unknown:
         ap.error(f'{config_path}: unknown settings {", ".join(unknown)} (known: {", ".join(known)})')
     values = {}
-    for flag, parse, default, _ in OPTIONS:
-        key = option_key(flag)
-        given = getattr(args, key)
-        source, text = (flag, given) if given is not None else (f'{config_path}: {key}', config.get(key))
-        if text is None:
-            values[key] = default
-            continue
-        try:
-            values[key] = parse(str(text))  # str(): a hand-written list or mapping fails as text
-        except ValueError as exc:
-            ap.error(f'{source}: {exc}')
+    for option in OPTIONS:
+        # Later sources win; every value given is checked, even one the command line overrides.
+        for source, text in (('default', option.default), (f'{config_path}: {option.key}', from_file.get(option.key)),
+                             (option.flag, getattr(args, option.key))):
+            if text is None:
+                continue
+            try:
+                values[option.key] = option.parse(text)
+            except ValueError as exc:
+                ap.error(f'{source}: {exc}')
     try:
         root = vfs.canonical_root(args.path)
     except OSError as exc:
@@ -105,8 +98,8 @@ def main(argv=None):
     app = create_app(settings, port)
     print(f'biggallery: serving {settings.root} (thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
           f'  open http://127.0.0.1:{port}/', flush=True)
-    config = uvicorn.Config(app, ws_per_message_deflate=False, log_level='warning', lifespan='on')
-    uvicorn.Server(config).run(sockets=[sock])
+    server_config = uvicorn.Config(app, ws_per_message_deflate=False, log_level='warning', lifespan='on')
+    uvicorn.Server(server_config).run(sockets=[sock])
     return 0
 
 

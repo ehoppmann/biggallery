@@ -1,10 +1,13 @@
+import contextlib
+import dataclasses
+import io
 import pathlib
 import re
 
 import pytest
 
 from biggallery import configfile
-from biggallery.__main__ import OPTIONS, option_key, settings_from_args
+from biggallery.__main__ import OPTIONS, settings_from_args
 from biggallery.config import DEFAULT_CACHE_MAX, Settings
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -16,11 +19,16 @@ def test_missing_and_empty_files_mean_no_settings(tmp_path):
     assert configfile.load(str(tmp_path / 'empty.yaml')) == {}
 
 
-@pytest.mark.parametrize('text', ['cache_max: [unclosed', '- a list\n- of things\n'])
-def test_unreadable_files_name_the_file(tmp_path, text):
+@pytest.mark.parametrize('text, message', [
+    ('cache_max: [unclosed', 'config.yaml'),
+    ('- a list\n- of things\n', 'config.yaml: expected settings'),
+    ('cache_max: [1, 2]\n', 'config.yaml: cache_max: expected a single value'),
+    ('cache_max: 1G\ncache_max: 2G\n', "'cache_max' is set twice"),
+])
+def test_unreadable_files_name_the_file(tmp_path, text, message):
     path = tmp_path / 'config.yaml'
     path.write_text(text)
-    with pytest.raises(configfile.ConfigError, match='config.yaml'):
+    with pytest.raises(configfile.ConfigError, match=re.escape(message)):
         configfile.load(str(path))
 
 
@@ -49,9 +57,12 @@ def test_yaml_number_forms_are_read_as_text(tmp_path):
 
 @pytest.mark.parametrize('argv_extra, content, message', [
     (['--cache-max', 'lots'], '', "--cache-max: not a size: 'lots'"),
-    (['--lookahead-screens', '-1'], '', "--lookahead-screens: must not be negative: '-1'"),
+    (['--lookahead-screens', '-1'], '', "--lookahead-screens: must be a number of at least 0: '-1'"),
+    (['--lookahead-screens', 'inf'], '', "--lookahead-screens: must be a number of at least 0: 'inf'"),
+    (['--names-from', '1.5'], '', "--names-from: not a number: '1.5'"),
     ([], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
-    ([], 'lookahead_screens: [1, 2]\n', 'config.yaml: lookahead_screens: not a number'),
+    ([], 'lookahead_screens: nan\n', "config.yaml: lookahead_screens: must be a number of at least 0: 'nan'"),
+    (['--cache-max', '1G'], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
     ([], 'cache_max: [unclosed', 'config.yaml'),
     ([], 'cache_mx: 2G\n', 'config.yaml: unknown settings cache_mx (known: cache_max, lookahead_screens'),
 ])
@@ -63,14 +74,22 @@ def test_bad_settings_exit_with_an_error_naming_their_source(tmp_path, capsys, a
     assert message in capsys.readouterr().err
 
 
-def test_every_option_is_a_setting_and_documented():
+def test_every_option_is_a_setting_and_documented_with_its_default():
     example = (REPO / 'config.yaml.example').read_text()
     readme = (REPO / 'README.md').read_text()
-    for flag, *_ in OPTIONS:
-        key = option_key(flag)
-        assert key in Settings.__dataclass_fields__
-        assert re.search(rf'^# {key}: \S', example, re.MULTILINE), f'{key} missing from config.yaml.example'
-        assert flag in readme and f'`{key}`' in readme, f'{flag} / {key} missing from README.md'
+    fields = {field.name: field.default for field in dataclasses.fields(Settings)}
+    for option in OPTIONS:
+        assert option.parse(option.default) == fields[option.key]
+        assert re.search(rf'^# {option.key}: {re.escape(option.default)}$', example, re.MULTILINE), option.key
+        row = rf'^\| `{option.flag}` \| `{option.key}` \| `{re.escape(option.default)}` \|'
+        assert re.search(row, readme, re.MULTILINE), f'README.md has no table row for {option.flag}'
+
+
+def test_help_lists_exactly_the_documented_options():
+    out = io.StringIO()
+    with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
+        settings_from_args(['--help'], 'unused.yaml')
+    assert set(re.findall(r'--[a-z][a-z-]+', out.getvalue())) == {option.flag for option in OPTIONS} | {'--help'}
 
 
 def test_the_example_shows_the_defaults(tmp_path):

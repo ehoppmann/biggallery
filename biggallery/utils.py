@@ -2,6 +2,7 @@
 import bisect
 import errno
 import hashlib
+import math
 import re
 import socket
 import struct
@@ -53,6 +54,24 @@ def parse_size(text):
     if not match:
         raise ValueError(f'not a size: {text!r}')
     return int(float(match.group(1)) * _SIZE_UNITS[match.group(2).upper()])
+
+
+def non_negative(kind):
+    """Return a parser that converts text with ``kind`` and accepts only finite values of at least 0.
+
+    :param kind: converter such as ``int`` or ``float``
+    :return: ``parse(text)``, raising ValueError for anything else
+    :rtype: callable
+    """
+    def parse(text):
+        try:
+            value = kind(text)
+        except ValueError:
+            raise ValueError(f'not a number: {text!r}') from None
+        if not math.isfinite(value) or value < 0:
+            raise ValueError(f'must be a number of at least 0: {text!r}')
+        return value
+    return parse
 
 
 def content_disposition(name):
