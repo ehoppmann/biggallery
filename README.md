@@ -5,6 +5,13 @@ drill-down list of folders sits on the left; the right pane is a thumbnail grid 
 whole folder fits on screen, and clicking an image shows it full size. Folders and ZIP/CBZ archives appear as
 folder tiles with up to four previews and open as virtual folders. The photo tree is never written to.
 
+A folder tile shows the folder's own images first (natural order); if it has fewer than four, it takes images
+from its subfolders and archives in the order they are listed: a subfolder gives the images directly inside it,
+an archive what its own tile shows (its top-level images, else those in its inner folders, so comics show their
+first pages). At most 16 subfolders and archives are looked into per tile. Archive tiles are remembered across
+runs while the archive is unchanged; folder tiles are worked out once per run and redone when anything they were
+taken from changes.
+
 ## Setup
 
 Requires macOS and Python 3.12.
@@ -33,12 +40,14 @@ In the browser:
 
 | Action | Effect |
 |---|---|
-| Size slider | From "whole folder on screen" up to 256 px cells; names show from 64 px |
+| Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 140 px. A pinch keeps the thumbnail under your fingers at the same height |
 | Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
 | Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
-| Left / Right | Previous / next image in the viewer |
+| Pinch in the viewer | Zoom about your fingers, up to 4 screen pixels per image pixel; two-finger scroll or drag pans |
+| Double-click in the viewer | Toggle fit and 100% (one image pixel per screen pixel) |
+| Left / Right | Previous / next image in the viewer (back at fit) |
 | Esc or Back | Close the viewer, back at the same scroll position |
-| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones |
+| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones and folder tiles |
 
 Supported images: JPEG, PNG, GIF, WebP, AVIF. Archives: ZIP and CBZ (stored or deflated members; nested
 archives are listed but cannot be opened). Hidden files, macOS junk (`._*`, `.DS_Store`, `__MACOSX`) and

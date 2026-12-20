@@ -38,19 +38,24 @@ COVERED = '''(() => {
   const s = window.__bg && window.__bg.state.listing && window.__bg.grid.debugStats();
   return !!s && s.images > 0 && s.textured === s.images;
 })()'''
-FRAME_GAPS = '''async (steps) => {
-  const sc = document.querySelector('.grid-scroller');
-  const gaps = [];
-  let last = performance.now(), running = true;
-  const tick = (t) => { gaps.push(t - last); last = t; if (running) requestAnimationFrame(tick); };
+GAPS_START = '''() => {
+  const gaps = window.__gaps = [];
+  let last = performance.now();
+  window.__gapsRunning = true;
+  const tick = (t) => { gaps.push(t - last); last = t; if (window.__gapsRunning) requestAnimationFrame(tick); };
   requestAnimationFrame(tick);
+}'''
+GAPS_STOP = '''() => {
+  window.__gapsRunning = false;
+  const gaps = window.__gaps.sort((a, b) => a - b);
+  return { p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps[gaps.length - 1] };
+}'''
+DRAG_SCROLLBAR = '''async (steps) => {
+  const sc = document.querySelector('.grid-scroller');
   for (let i = 0; i <= steps; i++) {
     sc.scrollTop = (sc.scrollHeight - sc.clientHeight) * i / steps;
     await new Promise((r) => setTimeout(r, 16));
   }
-  running = false;
-  gaps.sort((a, b) => a - b);
-  return { p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps[gaps.length - 1] };
 }'''
 
 
@@ -101,6 +106,22 @@ def _timed(page, predicate, timeout_s=300, action=''):
     }}''')
 
 
+def _frame_gaps(page, drive):
+    # rAF intervals in the page while ``drive()`` scrolls the grid.
+    page.evaluate(GAPS_START)
+    drive()
+    return page.evaluate(GAPS_STOP)
+
+
+def _wheel(page, events=120, delta=400):
+    # Real (trusted) wheel input, so it goes through the page's non-passive wheel listener like a trackpad does.
+    box = page.locator('.grid-scroller').bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    for _ in range(events):
+        page.mouse.wheel(0, delta)
+        time.sleep(0.016)
+
+
 def _cell(cell=None, fit=False):
     if fit:
         return ("(() => { const s = document.getElementById('size'); s.value = '0';"
@@ -133,8 +154,11 @@ def run_a100k(p, browser_name, headed, root, results):
         results['A cached reopen, reload -> grid (s, target < 0.3)'] = time.perf_counter() - t0
         results['A warm visible tiles @128px after reload (s, target < 0.2)'] = _timed(page, VISIBLE, action=_cell(128))
         _timed(page, PAINTED)
-        gaps = page.evaluate(FRAME_GAPS, 120)
+        gaps = _frame_gaps(page, lambda: page.evaluate(DRAG_SCROLLBAR, 120))
         results['A rAF gap while dragging end to end, p99 (ms, target < 33)'] = gaps['p99']
+        page.evaluate("document.querySelector('.grid-scroller').scrollTop = 0")
+        gaps = _frame_gaps(page, lambda: _wheel(page))
+        results['A rAF gap while wheel-scrolling, p99 (ms, target < 33)'] = gaps['p99']
         results['A cold fit-all fully textured (s)'] = _timed(page, PAINTED, 900, _cell(fit=True))
         page.reload()
         page.wait_for_function(LISTED, timeout=60000)
