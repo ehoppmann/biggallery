@@ -12,7 +12,7 @@ import { Grid } from './grid/grid.js';
 import { isPinch, pinchFactor } from './gestures.js';
 import { MAX_CELL, SLIDER_MAX, cellToSlider, sliderToCell } from './grid/layout.js';
 import { Sidebar } from './sidebar.js';
-import { Viewer } from './viewer.js';
+import { Viewer, fileUrl } from './viewer.js';
 
 /** @typedef {import('./api.js').Listing} Listing */
 /** @typedef {'push' | 'replace' | 'none'} HistoryMode */
@@ -106,7 +106,13 @@ function applyView(index, mode) {
     viewer.show(listing, index);
     grid.setFrozen(true);
     const images = listing.names.length - listing.nContainers;
-    setStatus(`${listing.names[index]} — ${(index - listing.nContainers + 1).toLocaleString()} / `
+    // The name downloads the original file under its own name (the server sends it as an attachment).
+    const download = document.createElement('a');
+    download.textContent = listing.names[index];
+    download.href = `${fileUrl(listing, index)}&download=1`;
+    download.download = listing.names[index];
+    download.title = 'Download the original';
+    status.replaceChildren(download, ` — ${(index - listing.nContainers + 1).toLocaleString()} / `
       + `${images.toLocaleString()}`);
     writeHistory(`${listing.loc}/${listing.gen}/${index}`, mode,
       { gen: listing.gen, index, name: listing.names[index], opened });

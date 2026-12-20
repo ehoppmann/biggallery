@@ -1,6 +1,8 @@
 import os
 import shutil
 import threading
+import unicodedata
+import urllib.parse
 
 import pytest
 
@@ -96,3 +98,23 @@ def test_descriptors_close_off_the_event_loop():
         os.close = real
         real(w)
     assert len(closed_on) == 1 and closed_on[0].startswith('bg-io')
+
+
+def test_download_names_the_original_file(tree, client_for):
+    client = client_for(tree)
+    listing = client.get('/api/list').json()
+    name = unicodedata.normalize('NFD', 'café_é.jpg')
+    i = image_index(listing, name)
+    url = f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}'
+    assert 'content-disposition' not in client.get(url).headers
+    resp = client.get(f'{url}&download=1')
+    assert resp.status_code == 200 and resp.content == (tree / name).read_bytes()
+    disposition = resp.headers['content-disposition']
+    assert disposition.startswith('attachment; filename="caf')
+    assert urllib.parse.unquote(disposition.split("filename*=UTF-8''")[1]) == name
+    flat = client.get(f'/api/open?loc={listing["loc"]}&gen={listing["gen"]}&index=2').json()['loc']
+    members = client.get(f'/api/list?loc={flat}').json()
+    j = image_index(members, 'f_2.jpg')
+    member = client.get(f'/api/file?loc={flat}&gen={members["gen"]}&index={j}&download=1')
+    assert member.status_code == 200
+    assert member.headers['content-disposition'] == 'attachment; filename="f_2.jpg"; filename*=UTF-8\'\'f_2.jpg'

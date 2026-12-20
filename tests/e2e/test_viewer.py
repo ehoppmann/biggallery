@@ -136,3 +136,13 @@ def test_resizing_refits_at_fit_and_keeps_the_zoom_within_the_pane(page, live_se
     left, top, width, height = assert_drawn_as_state(page)
     pane = page.evaluate('[window.__bg.viewer.root.clientWidth, window.__bg.viewer.root.clientHeight]')
     assert left <= 0 and top <= 0 and left + width >= pane[0] and top + height >= pane[1]
+
+
+def test_the_name_in_the_header_downloads_the_original(page, live_server, big_images):
+    open_viewer(page, live_server, big_images)
+    with page.expect_download() as info:
+        page.click('#status a')
+    download = info.value
+    assert download.suggested_filename == 'big_1.jpg'
+    with open(download.path(), 'rb') as fp:
+        assert fp.read() == (big_images / 'big_1.jpg').read_bytes()

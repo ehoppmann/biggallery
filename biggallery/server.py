@@ -4,6 +4,7 @@ import contextlib
 import json
 import os
 import time
+import urllib.parse
 
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
@@ -231,8 +232,17 @@ def _open_original(src):
         raise
 
 
+def _attachment(name):
+    # RFC 6266: the UTF-8 name, plus an ASCII-only fallback for clients that ignore filename*.
+    shown = vfs.display_name(name)
+    fallback = ''.join(ch if ' ' <= ch <= '~' and ch not in '"\\' else '_' for ch in shown)
+    encoded = urllib.parse.quote(shown, safe='')
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
+
+
 async def api_file(request):
-    """Stream an original image: ``?loc=<id>&gen=<gen>&index=<i>``."""
+    """Stream an original image: ``?loc=<id>&gen=<gen>&index=<i>``; ``&download=1`` asks the browser to save it under
+    its original name."""
     c = _components(request)
     try:
         index = int(request.query_params['index'])
@@ -241,8 +251,11 @@ async def api_file(request):
         return Response(status_code=409)
     except (KeyError, ValueError, LookupError):
         return Response(status_code=400)
+    headers = {'cache-control': 'private, no-cache'}
+    if request.query_params.get('download') == '1':
+        headers['content-disposition'] = _attachment(vfs.source_name(src))
     if isinstance(src, vfs.ZipSource):
-        return await _member_response(c, request, src)
+        return await _member_response(c, request, src, headers)
     try:
         fd, size, mtime_ns, head = await c.executors.run_io(src.dev, _open_original, src)
     except DeviceDown:
@@ -251,7 +264,7 @@ async def api_file(request):
         return Response(status_code=404)
     descriptor = _Descriptor(fd, c.executors)
     etag = f'"{size}-{mtime_ns}"'
-    headers = {'etag': etag, 'cache-control': 'private, no-cache'}
+    headers['etag'] = etag
     if request.headers.get('if-none-match') == etag or request.method == 'HEAD':
         descriptor.close()
         status = 304 if request.method != 'HEAD' else 200
@@ -277,9 +290,9 @@ async def api_file(request):
                              headers={**headers, 'content-length': str(size)})
 
 
-async def _member_response(c, request, src):
+async def _member_response(c, request, src, headers):
     etag = f'"{src.member.crc}-{src.member.usize}"'
-    headers = {'etag': etag, 'cache-control': 'private, no-cache'}
+    headers = {**headers, 'etag': etag}
     if request.headers.get('if-none-match') == etag:
         return Response(status_code=304, headers=headers)
     try:

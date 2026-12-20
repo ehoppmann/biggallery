@@ -44,6 +44,7 @@ In the browser (pinches work in Chrome and Firefox; Ctrl/Cmd + scroll wheel does
 | Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 140 px. A pinch keeps the thumbnail under your fingers at the same height |
 | Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
 | Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
+| Click the file name at the top right (viewer) | Download the original file under its own name |
 | Pinch in the viewer | Zoom about your fingers, up to 4 screen pixels per image pixel; while zoomed, two-finger scroll or drag pans |
 | Double-click in the viewer | Toggle fit and 100% (one image pixel per screen pixel; the maximum zoom if the fitted image is already that large) |
 | Left / Right | Previous / next image in the viewer (back at fit) |
