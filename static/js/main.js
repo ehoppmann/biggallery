@@ -43,6 +43,7 @@ const channel = new Channel({
     if (msg.t === 'hello') {
       if (msg.v !== PROTOCOL_VERSION) location.reload();
       grid.setLookahead(msg.lookahead_screens);
+      grid.setNamesFrom(msg.names_from);
     } else if (msg.t === 'listing_changed' && state.listing && msg.loc === state.listing.loc) {
       refresh();
     } else if (msg.t === 'scan_progress' && state.loading) {

@@ -8,7 +8,8 @@ os.environ.setdefault('VIPS_CONCURRENCY', '1')
 import uvicorn  # noqa: E402
 
 from biggallery import configfile, vfs  # noqa: E402
-from biggallery.config import DEFAULT_CACHE_MAX, DEFAULT_LOOKAHEAD_SCREENS, DEFAULT_PORT, Settings  # noqa: E402
+from biggallery.config import (  # noqa: E402
+    DEFAULT_CACHE_MAX, DEFAULT_LOOKAHEAD_SCREENS, DEFAULT_NAMES_FROM, DEFAULT_PORT, Settings)
 from biggallery.server import create_app  # noqa: E402
 from biggallery.utils import bind_free_port, parse_size  # noqa: E402
 
@@ -34,6 +35,8 @@ OPTIONS = (
     ('--cache-max', parse_size, DEFAULT_CACHE_MAX, 'thumbnail cache cap, e.g. 20G (default 20G)'),
     ('--lookahead-screens', _non_negative(float), DEFAULT_LOOKAHEAD_SCREENS,
      'screens of thumbnails prepared above and below the viewport (default 1)'),
+    ('--names-from', _non_negative(int), DEFAULT_NAMES_FROM,
+     'show file names under thumbnails from this cell size, in CSS px (default 120; above 256, never)'),
 )
 
 

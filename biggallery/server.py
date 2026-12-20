@@ -364,7 +364,8 @@ async def ws_endpoint(websocket):
     tasks = [asyncio.ensure_future(session.run_sender()), asyncio.ensure_future(session.run_validator())]
     try:
         await session.send_json({'t': 'hello', 'v': PROTOCOL_VERSION,
-                                 'lookahead_screens': c.settings.lookahead_screens})
+                                 'lookahead_screens': c.settings.lookahead_screens,
+                                 'names_from': c.settings.names_from})
         while True:
             try:
                 msg = json.loads(await websocket.receive_text())

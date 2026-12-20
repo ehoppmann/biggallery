@@ -28,6 +28,7 @@ TRANSIENT_ERROR_TTL_S = 60.0
 
 DEFAULT_CACHE_MAX = 20 * 1024 ** 3
 DEFAULT_LOOKAHEAD_SCREENS = 1.0
+DEFAULT_NAMES_FROM = 120
 DEFAULT_PORT = 8765
 LISTING_MEMORY_BYTES = 512 * 1024 * 1024
 RECENT_TILES_BYTES = 64 * 1024 * 1024
@@ -50,6 +51,7 @@ class Settings:
     :param str cache_dir: directory holding the SQLite cache
     :param int cache_max: cache size cap in bytes
     :param float lookahead_screens: screens of look-ahead above and below the viewport
+    :param int names_from: cell size (CSS px) from which file names are shown under thumbnails
     :param int workers: number of thumbnail worker processes
     """
 
@@ -57,4 +59,5 @@ class Settings:
     cache_dir: str
     cache_max: int = DEFAULT_CACHE_MAX
     lookahead_screens: float = DEFAULT_LOOKAHEAD_SCREENS
+    names_from: int = DEFAULT_NAMES_FROM
     workers: int = dataclasses.field(default_factory=lambda: os.cpu_count() or 4)

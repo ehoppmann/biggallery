@@ -1,3 +1,5 @@
+import pytest
+
 from conftest import N_IMAGES, click_item, labels, set_slider, wait_painted
 from tools.fixturelib import labelled
 
@@ -66,13 +68,16 @@ def test_listing_change_remaps_without_blanking(page, live_server, tmp_path):
     assert labels(page)[0] == 'a_new.jpg'
 
 
-def test_names_show_from_140_px_cells(page, live_server, many_images):
-    page.goto(live_server(many_images))
+@pytest.mark.parametrize('names_from', [None, 200])
+def test_names_show_from_the_configured_cell_size(page, live_server, many_images, names_from):
+    page.goto(live_server(many_images) if names_from is None else live_server(many_images, names_from=names_from))
     wait_painted(page)
-    page.evaluate('window.__bg.grid.setCell(139)')
+    threshold = names_from or 120
+    page.wait_for_function(f'window.__bg.grid.namesFrom === {threshold}')
+    page.evaluate(f'window.__bg.grid.setCell({threshold - 1})')
     wait_painted(page)
     assert labels(page) == []
-    page.evaluate('window.__bg.grid.setCell(140)')
+    page.evaluate(f'window.__bg.grid.setCell({threshold})')
     page.evaluate(TO_TOP)
     wait_painted(page)
     assert labels(page)[:2] == ['img_1.jpg', 'img_2.jpg']

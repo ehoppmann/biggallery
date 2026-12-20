@@ -7,7 +7,8 @@
 export const TIERS = [8, 16, 32, 64, 128, 256, 512];
 export const MIN_CELL = 2;
 export const MAX_CELL = 256;
-export const LABEL_MIN_CELL = 140;
+/** Default cell size from which names are shown (the server sends the configured one). */
+export const LABEL_MIN_CELL = 120;
 export const LABEL_HEIGHT = 18;
 /** Browsers cap element heights (Firefox ~17.9M px); beyond this the scrollbar maps proportionally. */
 export const MAX_SCROLL_PX = 15_000_000;
@@ -44,11 +45,12 @@ export function gapFor(cell) {
  * @param {number} n
  * @param {number} width
  * @param {number} cell
+ * @param {number} [namesFrom] cell size from which names are shown under the cells
  * @returns {Layout}
  */
-export function computeLayout(n, width, cell) {
+export function computeLayout(n, width, cell, namesFrom = LABEL_MIN_CELL) {
   const gap = gapFor(cell);
-  const labels = cell >= LABEL_MIN_CELL;
+  const labels = cell >= namesFrom;
   const pitchX = cell + gap;
   const pitchY = cell + gap + (labels ? LABEL_HEIGHT : 0);
   const cols = Math.max(1, Math.floor((width - gap) / pitchX));
@@ -62,15 +64,16 @@ export function computeLayout(n, width, cell) {
  * @param {number} n
  * @param {number} width
  * @param {number} height
+ * @param {number} [namesFrom] cell size from which names are shown under the cells
  * @returns {number}
  */
-export function fitAllCell(n, width, height) {
+export function fitAllCell(n, width, height, namesFrom = LABEL_MIN_CELL) {
   if (n === 0) return MAX_CELL;
   let lo = MIN_CELL, hi = MAX_CELL;
-  if (computeLayout(n, width, hi).contentHeight <= height) return hi;
+  if (computeLayout(n, width, hi, namesFrom).contentHeight <= height) return hi;
   for (let i = 0; i < 24; i++) {
     const mid = (lo + hi) / 2;
-    if (computeLayout(n, width, mid).contentHeight <= height) lo = mid; else hi = mid;
+    if (computeLayout(n, width, mid, namesFrom).contentHeight <= height) lo = mid; else hi = mid;
   }
   return lo;
 }

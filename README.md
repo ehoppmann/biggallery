@@ -24,7 +24,7 @@ make browsers    # Playwright's Chromium and Firefox (only needed for the e2e an
 ## Use
 
 ```sh
-./venv/bin/python -m biggallery [PATH] [--cache-max SIZE] [--lookahead-screens N]
+./venv/bin/python -m biggallery [PATH] [--cache-max SIZE] [--lookahead-screens N] [--names-from PX]
 ```
 
 - `PATH` is the root (default: the current directory); you cannot navigate above it.
@@ -36,6 +36,7 @@ Options (each can also be set in the config file, below):
 |---|---|---|---|
 | `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (K/M/G/T, binary). The cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted (use times are recorded at most once an hour) down to 90% of the cap |
 | `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the view; nothing further away is ever generated |
+| `--names-from` | `names_from` | `120` | Cell size (CSS px) from which file names are shown under thumbnails; above 256, never |
 
 **Config file.** Settings you want every time go in `~/Library/Preferences/biggallery/config.yaml`; copy
 [`config.yaml.example`](config.yaml.example), which lists every option with its default, and uncomment what you
@@ -47,7 +48,7 @@ In the browser (pinches work in Chrome and Firefox; Ctrl/Cmd + scroll wheel does
 
 | Action | Effect |
 |---|---|
-| Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 140 px. A pinch keeps the thumbnail under your fingers at the same height |
+| Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 120 px (`--names-from`). A pinch keeps the thumbnail under your fingers at the same height |
 | Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
 | Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
 | Click the file name at the top right (viewer) | Download the original file under its own name |

@@ -7,8 +7,8 @@ import { REC_COUNT, REC_ERROR, REC_INVALIDATE, REC_PIXELS } from '../api.js';
 import { Renderer } from './gl.js';
 import { Labels } from './labels.js';
 import {
-  MAX_CELL, computeLayout, contentTop, fitAllCell, itemAt, itemNear, scrollHeight, scrollTopFor, tierFor,
-  visibleRange, wantWindow,
+  LABEL_MIN_CELL, MAX_CELL, computeLayout, contentTop, fitAllCell, itemAt, itemNear, scrollHeight, scrollTopFor,
+  tierFor, visibleRange, wantWindow,
 } from './layout.js';
 import { TexCache } from './texcache.js';
 
@@ -70,6 +70,7 @@ export class Grid {
     this.labels = new Labels(/** @type {HTMLElement} */ (root.querySelector('.labels')));
     /** @type {Listing | null} */ this.listing = null;
     this.lookahead = 1;
+    this.namesFrom = LABEL_MIN_CELL;
     this.cell = 128;
     this.fit = false;
     this.wantId = 0;
@@ -196,6 +197,13 @@ export class Grid {
     this.resendWant();
   }
 
+  /** @param {number} px cell size from which names are shown, announced by the server */
+  setNamesFrom(px) {
+    if (px === this.namesFrom) return;
+    this.namesFrom = px;
+    this.relayout(this.captureAnchor());
+  }
+
   /** @param {number} lookahead look-ahead screens announced by the server */
   setLookahead(lookahead) {
     this.lookahead = lookahead;
@@ -217,7 +225,7 @@ export class Grid {
   /** @returns {number} the cell size at which everything fits on screen */
   fitCell() {
     const n = this.listing ? this.listing.names.length : 0;
-    return fitAllCell(n, this.scroller.clientWidth, this.scroller.clientHeight);
+    return fitAllCell(n, this.scroller.clientWidth, this.scroller.clientHeight, this.namesFrom);
   }
 
   /**
@@ -227,8 +235,8 @@ export class Grid {
   relayout(anchor) {
     const n = this.listing ? this.listing.names.length : 0;
     const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
-    const cell = this.fit ? fitAllCell(n, width, height) : this.cell;
-    this.layout = computeLayout(n, width, cell);
+    const cell = this.fit ? fitAllCell(n, width, height, this.namesFrom) : this.cell;
+    this.layout = computeLayout(n, width, cell, this.namesFrom);
     this.spacer.style.height = `${Math.max(0, scrollHeight(this.layout, height) - height)}px`;
     if (anchor) this.restoreAnchor(anchor);
     this.schedule();

@@ -11,3 +11,7 @@
 
 # Screens of thumbnails prepared above and below the view; nothing further away is ever generated.
 # lookahead_screens: 1
+
+# Cell size (CSS pixels) from which file names are shown under thumbnails. Cells go up to 256, so a larger value
+# hides names altogether.
+# names_from: 120
