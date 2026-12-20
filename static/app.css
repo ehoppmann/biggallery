@@ -48,7 +48,7 @@ main { flex: 1; display: flex; min-height: 0; }
 #viewer.loading img { position: static; max-width: 100%; max-height: 100%; object-fit: contain; }
 #viewer.zoomed { cursor: grab; }
 #viewer.dragging { cursor: grabbing; }
-#viewer[hidden] { display: none; }
+#viewer[hidden] { display: none; }  /* after .loading: same specificity, so this must come later */
 footer { height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
   border-top: 1px solid var(--line); color: var(--muted); }
 footer input { width: 240px; accent-color: var(--accent); }

@@ -8,9 +8,10 @@
  * device pixel). The image is laid out at its displayed size and moved with a translate (docs/spikes.md, 6).
  * Until it has loaded it is shown with plain CSS fit and zoom input is ignored.
  */
-import { isPinch, pinchFactor } from './gestures.js';
+import { isPinch, pinchFactor, wheelPixels } from './gestures.js';
 
 const MAX_DEVICE_ZOOM = 4;
+const dpr = () => window.devicePixelRatio || 1;
 
 /** @typedef {import('./api.js').Listing} Listing */
 
@@ -49,9 +50,14 @@ export class Viewer {
     root.addEventListener('dblclick', (ev) => this.onDoubleClick(ev));
     root.addEventListener('pointerdown', (ev) => this.onPointerDown(ev));
     root.addEventListener('pointermove', (ev) => this.onPointerMove(ev));
-    root.addEventListener('pointerup', () => this.endDrag());
-    root.addEventListener('pointercancel', () => this.endDrag());
+    root.addEventListener('lostpointercapture', () => this.endDrag());
     new ResizeObserver(() => this.resized()).observe(root);
+    // Page zoom or a display with another pixel ratio changes the zoom limits.
+    const watchRatio = () => matchMedia(`(resolution: ${dpr()}dppx)`).addEventListener('change', () => {
+      this.resized();
+      watchRatio();
+    }, { once: true });
+    watchRatio();
   }
 
   /** @returns {boolean} */
@@ -111,7 +117,7 @@ export class Viewer {
     this.root.classList.add('loading');
     this.root.classList.remove('zoomed');
     this.natW = this.natH = 0;
-    this.drag = null;
+    this.endDrag();
   }
 
   loaded() {
@@ -122,16 +128,19 @@ export class Viewer {
     this.toFit();
   }
 
-  toFit() {
+  /** Recompute the scale at which the image fits the pane (never above 1: small images are not enlarged). */
+  refit() {
     this.fitScale = Math.min(1, this.root.clientWidth / this.natW, this.root.clientHeight / this.natH);
-    this.scale = this.fitScale;
-    this.clampPan();
-    this.schedule();
+  }
+
+  toFit() {
+    this.refit();
+    this.zoomAt(this.fitScale, 0, 0);
   }
 
   /** @returns {number} the largest scale (CSS px per image px) */
   maxScale() {
-    return Math.max(this.fitScale, MAX_DEVICE_ZOOM / (window.devicePixelRatio || 1));
+    return Math.max(this.fitScale, MAX_DEVICE_ZOOM / dpr());
   }
 
   /**
@@ -141,6 +150,7 @@ export class Viewer {
    * @param {number} y
    */
   zoomAt(scale, x, y) {
+    this.endDrag();
     const next = Math.max(this.fitScale, Math.min(this.maxScale(), scale));
     this.tx = x - (x - this.tx) * next / this.scale;
     this.ty = y - (y - this.ty) * next / this.scale;
@@ -157,15 +167,13 @@ export class Viewer {
     this.ty = clamp(this.ty, this.natH * this.scale, this.root.clientHeight);
   }
 
+  /** The pane was resized or the pixel ratio changed: stay at fit if there, else keep the zoom within limits. */
   resized() {
     if (!this.natW) return;
     const atFit = this.scale <= this.fitScale;
-    this.fitScale = Math.min(1, this.root.clientWidth / this.natW, this.root.clientHeight / this.natH);
-    if (atFit || this.scale < this.fitScale) this.toFit();
-    else {
-      this.clampPan();
-      this.schedule();
-    }
+    this.refit();
+    this.zoomAt(atFit ? this.fitScale : this.scale, 0, 0);
+    this.apply();  // resize callbacks run after this frame's rAF callbacks; apply now, not a frame late
   }
 
   schedule() {
@@ -173,13 +181,17 @@ export class Viewer {
     this.scheduled = true;
     requestAnimationFrame(() => {
       this.scheduled = false;
-      if (!this.natW) return;
-      const style = this.img.style;
-      style.width = `${this.natW * this.scale}px`;
-      style.height = `${this.natH * this.scale}px`;
-      style.transform = `translate(${this.tx}px, ${this.ty}px)`;
-      this.root.classList.toggle('zoomed', this.scale > this.fitScale);
+      this.apply();
     });
+  }
+
+  apply() {
+    if (!this.natW) return;
+    const style = this.img.style;
+    style.width = `${this.natW * this.scale}px`;
+    style.height = `${this.natH * this.scale}px`;
+    style.transform = `translate(${this.tx}px, ${this.ty}px)`;
+    this.root.classList.toggle('zoomed', this.scale > this.fitScale);
   }
 
   /**
@@ -198,9 +210,9 @@ export class Viewer {
     if (isPinch(ev)) {
       this.zoomAt(this.scale * pinchFactor(ev), ...this.panePoint(ev));
     } else {
-      const k = ev.deltaMode === 1 ? 30 : 1;
-      this.tx -= ev.deltaX * k;
-      this.ty -= ev.deltaY * k;
+      const [dx, dy] = wheelPixels(ev);
+      this.tx -= dx;
+      this.ty -= dy;
       this.clampPan();
       this.schedule();
     }
@@ -213,7 +225,7 @@ export class Viewer {
       this.toFit();
       return;
     }
-    const actual = 1 / (window.devicePixelRatio || 1);
+    const actual = 1 / dpr();
     this.zoomAt(actual > this.fitScale ? actual : this.maxScale(), ...this.panePoint(ev));
   }
 

@@ -15,6 +15,11 @@ import time
 HERE = os.path.dirname(os.path.abspath(__file__))
 
 
+class _QuietHandler(http.server.SimpleHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+
 def main():
     import pyvips
     from playwright.sync_api import sync_playwright
@@ -25,9 +30,8 @@ def main():
         if not os.path.exists(os.path.join(out, name)):
             zone = ((pyvips.Image.zone(w, h, uchar=False) + 1) * 127.5).cast('uchar')
             zone.bandjoin([zone.flip('horizontal'), zone.flip('vertical')]).jpegsave(os.path.join(out, name), Q=90)
-    handler = functools.partial(http.server.SimpleHTTPRequestHandler, directory=out)
+    handler = functools.partial(_QuietHandler, directory=out)
     httpd = http.server.ThreadingHTTPServer(('127.0.0.1', 0), handler)
-    httpd.RequestHandlerClass.log_message = lambda *a: None
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
     url = f'http://127.0.0.1:{httpd.server_address[1]}/index.html'
     headed = '--headed' in sys.argv
@@ -54,8 +58,9 @@ def main():
                 for mode in ('a', 'b'):
                     other = pyvips.Image.new_from_buffer(shots[mode], '').cast('float')
                     results[f'{name} {img} {mode} diff_vs_ref'] = round((other - ref).abs().avg(), 3)
-                    open(f'{out}/{name}_{img}_{mode}.png', 'wb').write(shots[mode])
-                open(f'{out}/{name}_{img}_ref.png', 'wb').write(shots['ref'])
+                for mode, png in shots.items():
+                    with open(os.path.join(out, f'{name}_{img}_{mode}.png'), 'wb') as fp:
+                        fp.write(png)
             browser.close()
     with open(os.path.join(out, 'results.json'), 'w') as fp:
         json.dump(results, fp, indent=1)

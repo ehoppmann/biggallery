@@ -13,13 +13,21 @@ export function isPinch(ev) {
 }
 
 /**
+ * A wheel event's deltas in pixels (line-mode deltas, e.g. from a mouse wheel in Firefox, are ~30 px per line).
+ * @param {WheelEvent} ev
+ * @returns {[number, number]} [dx, dy]
+ */
+export function wheelPixels(ev) {
+  const k = ev.deltaMode === 1 ? 30 : 1;  // read deltaMode first: Firefox then keeps line units as they are
+  return [ev.deltaX * k, ev.deltaY * k];
+}
+
+/**
  * The zoom factor of one pinch event: deltaY is 100 * ln(scale) in both browsers. Clamped per event so a mouse
  * wheel notch with ctrl held is a moderate step.
  * @param {WheelEvent} ev
  * @returns {number}
  */
 export function pinchFactor(ev) {
-  const lines = ev.deltaMode === 1;  // read deltaMode first: Firefox then keeps line units as they are
-  const dy = lines ? ev.deltaY * 30 : ev.deltaY;
-  return Math.min(1.25, Math.max(0.75, Math.exp(-dy / 100)));
+  return Math.min(1.25, Math.max(0.75, Math.exp(-wheelPixels(ev)[1] / 100)));
 }

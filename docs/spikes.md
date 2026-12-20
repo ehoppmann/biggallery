@@ -105,7 +105,7 @@ scripted 2 s zoom from fit to 4 device px per image px about the pane centre, on
 | 24 MP at fit vs reference, mean abs diff per channel | 0.0 | 0.0 | 0.0 | 0.0 |
 | 100 MP at fit vs reference | 2.8 | 2.8 | 0.0 | 0.0 |
 | 24 MP pinch, frame interval p50 / p99 / max (ms) | 16.7 / 18.6 / 18.7 | 16.7 / 18.4 / 18.6 | 16.7 / 17.2 / 17.3 | 16.7 / 17.2 / 20.2 |
-| 100 MP pinch, frames in 2 s; p99 / max (ms) | ~70; 148-198 | ~70; 133-135 | ~118; 17 / 67 | ~120; 17 / 33 |
+| 100 MP pinch, frames in 2 s; p99 / max (ms), Chrome: p99 = max, range over 2 runs | ~70; 148-198 | ~70; 133-135 | ~118; 17 / 67 | ~120; 17 / 33 |
 
 **Decisions**
 - The two modes look the same: in Chrome the 100 MP difference is identical for (a) and (b) (they are
