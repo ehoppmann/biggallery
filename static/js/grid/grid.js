@@ -70,7 +70,6 @@ export class Grid {
     this.labels = new Labels(/** @type {HTMLElement} */ (root.querySelector('.labels')));
     /** @type {Listing | null} */ this.listing = null;
     this.lookahead = 1;
-    this.namesFrom = LABEL_MIN_CELL;
     this.cell = 128;
     this.fit = false;
     this.wantId = 0;
@@ -80,7 +79,8 @@ export class Grid {
     this.lastWantAt = 0;
     this.wantTimer = 0;
     this.scheduled = false;
-    this.layout = computeLayout(0, 1, this.cell);
+    this.namesFrom = LABEL_MIN_CELL;
+    this.layout = computeLayout(0, 1, this.cell, this.namesFrom);
     /** @type {Pinch | null} */ this.pinch = null;
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.stats = { frames: 0, uploads: 0, framesReceived: 0 };
@@ -201,7 +201,7 @@ export class Grid {
   setNamesFrom(px) {
     if (px === this.namesFrom) return;
     this.namesFrom = px;
-    this.relayout(this.captureAnchor());
+    this.relayout(this.scroller.scrollTop > 0 ? this.captureAnchor() : null);
   }
 
   /** @param {number} lookahead look-ahead screens announced by the server */

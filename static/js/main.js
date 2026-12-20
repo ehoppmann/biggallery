@@ -51,6 +51,7 @@ const channel = new Channel({
       if (msg.v !== PROTOCOL_VERSION) location.reload();
       grid.setLookahead(msg.lookahead_screens);
       grid.setNamesFrom(msg.names_from);
+      if (!grid.fit) syncSlider(grid.layout.cell, grid.fitCell());
     } else if (msg.t === 'listing_changed' && state.listing && msg.loc === state.listing.loc) {
       refresh();
     } else if (msg.t === 'scan_progress' && state.loading) {
@@ -225,6 +226,15 @@ async function open(index) {
 }
 
 /**
+ * Move the slider to show cell size `cell` (unless everything fits at the largest size, where it means nothing).
+ * @param {number} cell
+ * @param {number} fitCell
+ */
+function syncSlider(cell, fitCell) {
+  if (fitCell < MAX_CELL) slider.value = String(cellToSlider(cell, fitCell));
+}
+
+/**
  * The cell size the slider asks for, given the size at which everything fits.
  * @param {number} fit
  * @returns {{cell: number, fit: boolean}}
@@ -247,7 +257,7 @@ function hashRef() {
   ev.preventDefault();
   if (viewer.isOpen || !state.listing) return;
   const { cell, fitCell } = grid.zoomBy(pinchFactor(ev), ev.clientX, ev.clientY);
-  if (fitCell < MAX_CELL) slider.value = String(cellToSlider(cell, fitCell));
+  syncSlider(cell, fitCell);
 }, { passive: false });
 slider.addEventListener('input', () => {
   const { cell, fit } = sliderSize(grid.fitCell());

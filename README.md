@@ -36,7 +36,7 @@ Options (each can also be set in the config file, below):
 |---|---|---|---|
 | `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (K/M/G/T, binary). The cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted (use times are recorded at most once an hour) down to 90% of the cap |
 | `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the view; nothing further away is ever generated |
-| `--names-from` | `names_from` | `120` | Cell size (CSS px) from which file names are shown under thumbnails; above 256, never |
+| `--names-from` | `names_from` | `120` | Cell size (CSS px) from which file names are shown under thumbnails; at least 32, and above 256 names never show |
 
 **Config file.** Settings you want every time go in `~/Library/Preferences/biggallery/config.yaml`; copy
 [`config.yaml.example`](config.yaml.example), which lists every option with its default, and uncomment what you

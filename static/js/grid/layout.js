@@ -7,7 +7,7 @@
 export const TIERS = [8, 16, 32, 64, 128, 256, 512];
 export const MIN_CELL = 2;
 export const MAX_CELL = 256;
-/** Default cell size from which names are shown (the server sends the configured one). */
+/** The cell size from which the grid shows names until the server announces the configured one. */
 export const LABEL_MIN_CELL = 120;
 export const LABEL_HEIGHT = 18;
 /** Browsers cap element heights (Firefox ~17.9M px); beyond this the scrollbar maps proportionally. */
@@ -45,10 +45,10 @@ export function gapFor(cell) {
  * @param {number} n
  * @param {number} width
  * @param {number} cell
- * @param {number} [namesFrom] cell size from which names are shown under the cells
+ * @param {number} namesFrom cell size from which names are shown under the cells
  * @returns {Layout}
  */
-export function computeLayout(n, width, cell, namesFrom = LABEL_MIN_CELL) {
+export function computeLayout(n, width, cell, namesFrom) {
   const gap = gapFor(cell);
   const labels = cell >= namesFrom;
   const pitchX = cell + gap;
@@ -64,10 +64,10 @@ export function computeLayout(n, width, cell, namesFrom = LABEL_MIN_CELL) {
  * @param {number} n
  * @param {number} width
  * @param {number} height
- * @param {number} [namesFrom] cell size from which names are shown under the cells
+ * @param {number} namesFrom cell size from which names are shown under the cells
  * @returns {number}
  */
-export function fitAllCell(n, width, height, namesFrom = LABEL_MIN_CELL) {
+export function fitAllCell(n, width, height, namesFrom) {
   if (n === 0) return MAX_CELL;
   let lo = MIN_CELL, hi = MAX_CELL;
   if (computeLayout(n, width, hi, namesFrom).contentHeight <= height) return hi;
@@ -86,6 +86,7 @@ export function fitAllCell(n, width, height, namesFrom = LABEL_MIN_CELL) {
  */
 export function sliderToCell(value, fit) {
   if (value <= 0 || fit >= MAX_CELL) return { cell: fit, fit: true };
+  if (value >= SLIDER_MAX) return { cell: MAX_CELL, fit: false };  // exactly, not a rounding error below it
   return { cell: fit * Math.pow(MAX_CELL / fit, value / SLIDER_MAX), fit: false };
 }
 

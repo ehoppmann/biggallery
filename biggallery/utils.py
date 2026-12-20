@@ -56,20 +56,23 @@ def parse_size(text):
     return int(float(match.group(1)) * _SIZE_UNITS[match.group(2).upper()])
 
 
-def non_negative(kind):
-    """Return a parser that converts text with ``kind`` and accepts only finite values of at least 0.
+def at_least(kind, minimum=0):
+    """Return a parser that converts text with ``kind`` and accepts only finite values of at least ``minimum``.
 
-    :param kind: converter such as ``int`` or ``float``
+    :param kind: ``int`` or ``float``
+    :param minimum: smallest accepted value
     :return: ``parse(text)``, raising ValueError for anything else
     :rtype: callable
     """
+    noun = 'whole number' if kind is int else 'number'
+
     def parse(text):
         try:
             value = kind(text)
         except ValueError:
-            raise ValueError(f'not a number: {text!r}') from None
-        if not math.isfinite(value) or value < 0:
-            raise ValueError(f'must be a number of at least 0: {text!r}')
+            raise ValueError(f'not a {noun}: {text!r}') from None
+        if not math.isfinite(value) or value < minimum:
+            raise ValueError(f'must be a {noun} of at least {minimum}: {text!r}')
         return value
     return parse
 

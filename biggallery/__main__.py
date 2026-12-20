@@ -11,7 +11,7 @@ import uvicorn  # noqa: E402
 from biggallery import configfile, vfs  # noqa: E402
 from biggallery.config import DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
-from biggallery.utils import bind_free_port, non_negative, parse_size  # noqa: E402
+from biggallery.utils import at_least, bind_free_port, parse_size  # noqa: E402
 
 CONFIG_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
 
@@ -37,10 +37,9 @@ class Option(NamedTuple):
 # config.yaml.example and README.md document every option with its default (a test keeps them in step).
 OPTIONS = (
     Option('--cache-max', 'SIZE', parse_size, '20G', 'thumbnail cache cap (K/M/G/T, binary)'),
-    Option('--lookahead-screens', 'N', non_negative(float), '1',
-           'screens of thumbnails prepared above and below the view'),
-    Option('--names-from', 'PX', non_negative(int), '120',
-           'show file names under thumbnails from this cell size in CSS px (above 256: never)'),
+    Option('--lookahead-screens', 'N', at_least(float), '1', 'screens of thumbnails prepared above and below the view'),
+    Option('--names-from', 'PX', at_least(int, 32), '120',
+           'show file names under thumbnails from this cell size in CSS px, at least 32 (above 256: never)'),
 )
 
 

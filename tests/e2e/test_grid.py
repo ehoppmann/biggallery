@@ -1,5 +1,6 @@
 import pytest
 
+from biggallery.config import DEFAULT_NAMES_FROM
 from conftest import N_IMAGES, click_item, labels, set_slider, wait_painted
 from tools.fixturelib import labelled
 
@@ -72,7 +73,7 @@ def test_listing_change_remaps_without_blanking(page, live_server, tmp_path):
 def test_names_show_from_the_configured_cell_size(page, live_server, many_images, names_from):
     page.goto(live_server(many_images) if names_from is None else live_server(many_images, names_from=names_from))
     wait_painted(page)
-    threshold = names_from or 120
+    threshold = names_from or DEFAULT_NAMES_FROM
     page.wait_for_function(f'window.__bg.grid.namesFrom === {threshold}')
     page.evaluate(f'window.__bg.grid.setCell({threshold - 1})')
     wait_painted(page)

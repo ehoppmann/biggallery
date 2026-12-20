@@ -34,12 +34,12 @@ def test_unreadable_files_name_the_file(tmp_path, text, message):
 
 def test_the_command_line_wins_over_the_file_and_the_file_over_defaults(tmp_path):
     path = tmp_path / 'config.yaml'
-    path.write_text('cache_max: 512MiB\nlookahead_screens: 2.5\n')
+    path.write_text('cache_max: 512MiB\nlookahead_screens: 2.5\nnames_from: 200\n')
     settings = settings_from_args([str(tmp_path)], str(path))
-    assert (settings.cache_max, settings.lookahead_screens) == (512 * 1024 ** 2, 2.5)
+    assert (settings.cache_max, settings.lookahead_screens, settings.names_from) == (512 * 1024 ** 2, 2.5, 200)
     settings = settings_from_args([str(tmp_path), '--cache-max', '1G'], str(path))
     assert (settings.cache_max, settings.lookahead_screens) == (1024 ** 3, 2.5)
-    assert path.read_text() == 'cache_max: 512MiB\nlookahead_screens: 2.5\n'
+    assert path.read_text() == 'cache_max: 512MiB\nlookahead_screens: 2.5\nnames_from: 200\n'
 
 
 def test_nothing_is_written_and_defaults_apply_without_a_file(tmp_path):
@@ -59,7 +59,8 @@ def test_yaml_number_forms_are_read_as_text(tmp_path):
     (['--cache-max', 'lots'], '', "--cache-max: not a size: 'lots'"),
     (['--lookahead-screens', '-1'], '', "--lookahead-screens: must be a number of at least 0: '-1'"),
     (['--lookahead-screens', 'inf'], '', "--lookahead-screens: must be a number of at least 0: 'inf'"),
-    (['--names-from', '1.5'], '', "--names-from: not a number: '1.5'"),
+    (['--names-from', '1.5'], '', "--names-from: not a whole number: '1.5'"),
+    (['--names-from', '12'], '', "--names-from: must be a whole number of at least 32: '12'"),
     ([], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
     ([], 'lookahead_screens: nan\n', "config.yaml: lookahead_screens: must be a number of at least 0: 'nan'"),
     (['--cache-max', '1G'], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
