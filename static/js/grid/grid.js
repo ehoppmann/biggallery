@@ -22,6 +22,7 @@ const PINCH_GAP_MS = 200;
  * @typedef {import('../api.js').Frame} Frame
  * @typedef {{item: number, frac: number, y: number}} Anchor the point `frac` of the way down `item`'s row pitch
  *   sits `y` pixels below the viewport top
+ * @typedef {{anchor: Anchor | null, at: number, scrollTop: number}} Pinch the gesture in progress
  */
 
 /**
@@ -79,11 +80,11 @@ export class Grid {
     this.wantTimer = 0;
     this.scheduled = false;
     this.layout = computeLayout(0, 1, this.cell);
-    /** @type {{anchor: Anchor | null, at: number, scrollTop: number} | null} */ this.pinch = null;
+    /** @type {Pinch | null} */ this.pinch = null;
     this.dpr = Math.min(2, window.devicePixelRatio || 1);
     this.stats = { frames: 0, uploads: 0, framesReceived: 0 };
     this.scroller.addEventListener('scroll', () => this.schedule(), { passive: true });
-    new ResizeObserver(() => this.relayout(true)).observe(this.scroller);
+    new ResizeObserver(() => this.relayout(this.captureAnchor())).observe(this.scroller);
     this.canvas.addEventListener('click', (ev) => this.click(ev));
     this.canvas.addEventListener('webglcontextlost', (ev) => ev.preventDefault());
     this.canvas.addEventListener('webglcontextrestored', () => this.contextRestored());
@@ -99,10 +100,11 @@ export class Grid {
     this.cache.reset(listing.names.length, listing.nContainers);
     this.labels.invalidate();
     this.lastWantKey = '';
+    this.pinch = null;
     const chosen = size(this.fitCell());
     this.cell = Math.max(2, Math.min(MAX_CELL, chosen.cell));
     this.fit = chosen.fit;
-    this.relayout(false);
+    this.relayout(null);
     this.scroller.scrollTop = 0;
     this.schedule();
   }
@@ -121,6 +123,7 @@ export class Grid {
     this.labels.invalidate();
     this.listing = listing;
     this.lastWantKey = '';
+    this.pinch = null;
     this.relayout(anchor && { ...anchor, item: newToOld.indexOf(anchor.item) });
     this.schedule();
   }
@@ -156,24 +159,26 @@ export class Grid {
    * @param {number} factor
    * @param {number} clientX
    * @param {number} clientY
-   * @returns {{cell: number, fit: boolean}} the new size
+   * @returns {{cell: number, fitCell: number}} the new size, and the size at which everything fits
    */
   zoomBy(factor, clientX, clientY) {
     const fitCell = this.fitCell();
-    const cell = Math.max(fitCell, Math.min(MAX_CELL, this.layout.cell * factor));
-    const now = performance.now(), pinch = this.pinch;
+    let cell = Math.max(fitCell, Math.min(MAX_CELL, this.layout.cell * factor));
+    if (cell < fitCell * 1.002) cell = fitCell;  // close enough to show as "fit" on the slider: be fit
+    const now = performance.now();
+    let pinch = this.pinch;
     // Something else scrolled since the last pinch event (e.g. momentum scrolling): start a new gesture.
     if (!pinch || now - pinch.at > PINCH_GAP_MS || this.scroller.scrollTop !== pinch.scrollTop) {
       const rect = this.scroller.getBoundingClientRect();
-      this.pinch = { anchor: this.captureAnchor(clientX - rect.left, clientY - rect.top), at: now, scrollTop: 0 };
+      const anchor = this.captureAnchor(clientX - rect.left, clientY - rect.top);
+      pinch = this.pinch = { anchor, at: now, scrollTop: 0 };
     }
-    const current = /** @type {{anchor: Anchor | null, at: number, scrollTop: number}} */ (this.pinch);
     this.cell = cell;
-    this.fit = cell <= fitCell;
-    this.relayout(current.anchor || false);
-    current.at = now;
-    current.scrollTop = this.scroller.scrollTop;
-    return { cell, fit: this.fit };
+    this.fit = cell === fitCell;
+    this.relayout(pinch.anchor);
+    pinch.at = now;
+    pinch.scrollTop = this.scroller.scrollTop;
+    return { cell, fitCell };
   }
 
   /**
@@ -206,7 +211,7 @@ export class Grid {
   setCell(cell, fit = false) {
     this.cell = Math.max(2, Math.min(MAX_CELL, cell));
     this.fit = fit;
-    this.relayout(true);
+    this.relayout(this.captureAnchor());
   }
 
   /** @returns {number} the cell size at which everything fits on screen */
@@ -216,17 +221,16 @@ export class Grid {
   }
 
   /**
-   * Recompute the layout, keeping the item at the viewport centre (`true`) or a given anchor in place.
-   * @param {boolean | Anchor | null} anchor
+   * Recompute the layout, keeping `anchor` (e.g. `captureAnchor()` taken before) in place.
+   * @param {Anchor | null} anchor
    */
   relayout(anchor) {
     const n = this.listing ? this.listing.names.length : 0;
     const width = this.scroller.clientWidth, height = this.scroller.clientHeight;
-    const at = anchor === true ? this.captureAnchor() : anchor || null;
     const cell = this.fit ? fitAllCell(n, width, height) : this.cell;
     this.layout = computeLayout(n, width, cell);
     this.spacer.style.height = `${Math.max(0, scrollHeight(this.layout, height) - height)}px`;
-    if (at) this.restoreAnchor(at);
+    if (anchor) this.restoreAnchor(anchor);
     this.schedule();
   }
 

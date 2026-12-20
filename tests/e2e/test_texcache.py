@@ -154,3 +154,12 @@ def test_dropping_a_queued_child_acknowledges_its_frame(app_page):
       c.process(50, 0, 0, n);
       return [acks, c.data[(n + 3) * 4] === m.NONE, c.pending.length];''')
     assert result == [[7], True, 0]
+
+
+def test_slider_mapping_round_trips(app_page):
+    result = app_page.evaluate('''async () => {
+      const m = await import('/static/js/grid/layout.js');
+      const trips = [0, 1, 250, 700, 999, 1000].map((v) => m.cellToSlider(m.sliderToCell(v, 5.4).cell, 5.4));
+      return [trips, m.sliderToCell(700, 300), m.cellToSlider(300, 300)];
+    }''')
+    assert result == [[0, 1, 250, 700, 999, 1000], {'cell': 300, 'fit': True}, 0]

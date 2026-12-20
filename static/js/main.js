@@ -10,7 +10,7 @@
 import { Channel, PROTOCOL_VERSION, fetchListing, openChild, recheck } from './api.js';
 import { Grid } from './grid/grid.js';
 import { isPinch, pinchFactor } from './gestures.js';
-import { MAX_CELL, cellToSlider, sliderToCell } from './grid/layout.js';
+import { MAX_CELL, SLIDER_MAX, cellToSlider, sliderToCell } from './grid/layout.js';
 import { Sidebar } from './sidebar.js';
 import { Viewer } from './viewer.js';
 
@@ -25,6 +25,7 @@ const state = { listing: null, loading: false };
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 const crumbs = /** @type {HTMLElement} */ (document.getElementById('crumbs'));
 const slider = /** @type {HTMLInputElement} */ (document.getElementById('size'));
+slider.max = String(SLIDER_MAX);
 const viewer = new Viewer(/** @type {HTMLElement} */ (document.getElementById('viewer')), () => {
   setStatus('Cannot show this image (it may have changed, or its share is not responding)');
   refresh();
@@ -235,9 +236,8 @@ function hashRef() {
   if (!isPinch(ev)) return;
   ev.preventDefault();
   if (viewer.isOpen || !state.listing) return;
-  const { cell } = grid.zoomBy(pinchFactor(ev), ev.clientX, ev.clientY);
-  const fit = grid.fitCell();
-  if (fit < MAX_CELL) slider.value = String(cellToSlider(cell, fit));
+  const { cell, fitCell } = grid.zoomBy(pinchFactor(ev), ev.clientX, ev.clientY);
+  if (fitCell < MAX_CELL) slider.value = String(cellToSlider(cell, fitCell));
 }, { passive: false });
 slider.addEventListener('input', () => {
   const { cell, fit } = sliderSize(grid.fitCell());

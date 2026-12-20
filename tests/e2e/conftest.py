@@ -27,6 +27,9 @@ PAINTED = '''(() => {
 
 
 def wait_painted(page, timeout=60000):
+    # Let the grid draw a frame first: the check reads the current layout, which may already be complete before
+    # the labels for it have been drawn.
+    page.evaluate('new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))')
     page.wait_for_function(PAINTED, timeout=timeout, polling=100)
     return page.evaluate('window.__bg.grid.debugStats()')
 
