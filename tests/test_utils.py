@@ -2,7 +2,7 @@ import unicodedata
 
 import pytest
 
-from biggallery.utils import content_hash, natural_sort_key, parse_size
+from biggallery.utils import content_hash, natural_sort_key, parse_size, write_atomic
 
 
 def ordered(names):
@@ -42,3 +42,10 @@ def test_parse_size():
 def test_content_hash_is_short_and_stable():
     assert content_hash(b'abc') == content_hash(b'abc')
     assert len(content_hash(b'abc')) == 16
+
+
+def test_write_atomic_replaces_the_file_and_leaves_no_temporaries(tmp_path):
+    path = tmp_path / 'sub' / 'f.txt'
+    write_atomic(str(path), b'one')
+    write_atomic(str(path), b'two')
+    assert path.read_bytes() == b'two' and [p.name for p in path.parent.iterdir()] == ['f.txt']

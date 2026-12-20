@@ -2,6 +2,7 @@ import asyncio
 import json
 import os
 import shutil
+import sqlite3
 import threading
 import time
 import unicodedata
@@ -37,6 +38,35 @@ def test_eviction_keeps_the_database_under_its_cap(tmp_path):
     again = TileStore(Cache(str(tmp_path / 'c.sqlite'), cap), recent_bytes=0)
     assert all(again.lookup([(f'/new/{i}.jpg', 256) for i in range(20)]))
     assert again.lookup([('/old/0.jpg', 256)])[0] is None
+
+
+def test_eviction_removes_the_least_recently_used_first(tmp_path):
+    cap = 4 * 1024 * 1024
+    path = str(tmp_path / 'c.sqlite')
+    cache = Cache(path, cap, evict_every=0)
+    store = TileStore(cache, recent_bytes=0)
+
+    def put(name, size):
+        blob = os.urandom(size)
+        store.put(name, (1, 1), [Tile(256, 128, 128, blob, FMT_RAW, blob)])
+    put('/b.jpg', 1600 * 1024)
+    put('/a.jpg', 400 * 1024)
+    assert cache.flush()
+    now = int(time.time())
+    conn = sqlite3.connect(path)
+    with conn:
+        conn.execute('UPDATE access SET atime = ? WHERE key = ?', (now - 2 * 3600, b'/b.jpg'))
+        conn.execute('UPDATE access SET atime = ? WHERE key = ?', (now - 3 * 3600, b'/a.jpg'))
+    conn.close()
+    # a is the oldest until this lookup records it as used now; without that, a would be evicted too.
+    assert store.lookup([('/a.jpg', 256)])[0] is not None
+    assert cache.flush()
+    put('/c.jpg', 2200 * 1024)
+    assert cache.flush() and cache.flush()
+    assert cache.evictions >= 1
+    assert [row is not None for row in cache.get_tiles([('/a.jpg', 256), ('/b.jpg', 256), ('/c.jpg', 256)])] == [
+        True, False, True]
+    cache.close()
 
 
 def test_two_instances_share_one_cache(tmp_path):

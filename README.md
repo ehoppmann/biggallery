@@ -17,13 +17,15 @@ make browsers    # Playwright's Chromium and Firefox (only needed for the e2e an
 ## Use
 
 ```sh
-./venv/bin/python -m biggallery [PATH] [--cache-max 10G] [--lookahead-screens 1]
+./venv/bin/python -m biggallery [PATH] [--cache-max 20G] [--lookahead-screens 1]
 ```
 
 - `PATH` is the root (default: the current directory); you cannot navigate above it.
 - The server listens on `127.0.0.1` only, picks a free port starting at 8765 and prints the URL.
-- `--cache-max` caps the thumbnail cache (default 10 GiB). The cache is one SQLite file in
-  `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted.
+- `--cache-max` caps the thumbnail cache (default 20 GiB). A value you pass is saved to
+  `~/Library/Preferences/biggallery/config.yaml` (`cache_max: 20G`) and used by later runs that pass none. The
+  cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries
+  are evicted (use times are recorded at most once an hour) down to 90% of the cap.
 - `--lookahead-screens` is how many screens of thumbnails above and below the view are prepared; nothing
   further away is ever generated.
 

@@ -2,6 +2,7 @@ starlette>=0.41
 uvicorn[standard]>=0.32
 pyvips[binary]>=3.0
 pillow>=11.3
+pyyaml>=6.0
 # tests and lint
 flake8>=7.1
 pytest>=8.3
