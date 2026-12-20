@@ -433,10 +433,13 @@ class AllPermits(OnePermitPerDevice):
 
 
 async def run_until(sched, pool, count, timeout=5.0):
+    # Until at least ``count`` jobs started and nothing is queued or running, so stray extra jobs would show.
     sched.start()
     sched.wake()
     deadline = asyncio.get_running_loop().time() + timeout
-    while len(pool.started) < count and asyncio.get_running_loop().time() < deadline:
+    while asyncio.get_running_loop().time() < deadline:
+        if len(pool.started) >= count and not sched._queue and sched._inflight == 0:
+            break
         await asyncio.sleep(0.01)
     await sched.stop()
 
@@ -499,7 +502,6 @@ def test_look_ahead_previews_do_not_make_a_second_pass():
         sched.register(s)
         assert want(s, 1, 128, (16, 24), (8, 32))  # one visible row, one row of look-ahead on each side
         await run_until(sched, pool, 8 + 24)
-        await asyncio.sleep(0.1)
         return pool.started
     started = asyncio.run(scenario())
     previews, full = by_kind(started)
@@ -517,9 +519,41 @@ def test_look_ahead_that_becomes_visible_first_gets_its_previews():
         await sched._pull()  # queued, nothing started yet
         assert want(s, 2, 128, (24, 32), (16, 40))  # scrolled one row down
         await run_until(sched, pool, 8 + 24)
-        await asyncio.sleep(0.1)
         return pool.started
     started = asyncio.run(scenario())
     previews, full = by_kind(started)
     assert previews == list(range(24, 32)) and [k for _, k in started[:8]] == [True] * 8
     assert full == list(range(24, 40)) + list(range(16, 24))
+
+
+def test_a_container_tiles_children_start_in_tile_order():
+    async def scenario():
+        pool, ex = RecordingPool(), AllPermits()
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4, previews=None)
+        s = make_session(ex, [])
+        assert want(s, 1, 64, (0, 8), (0, 16))
+        sources = [LISTING.source('/r', i) for i in (7, 3, 5, 1)]
+        await sched._gather_children(s, s.want.stream, 0, sources)
+        sched._dispatch()
+        await asyncio.sleep(0.05)
+        return [name for name, _ in pool.started]
+    for _ in range(5):
+        assert asyncio.run(scenario()) == ['7.jpg', '3.jpg', '5.jpg', '1.jpg']
+
+
+def test_a_started_full_job_drops_only_its_own_sessions_preview_waiters():
+    async def scenario():
+        sched = Scheduler('/r', MemoryStore(), RecordingPool(), AllPermits(), pool_size=4, previews=None)
+        a, b = make_session(AllPermits(), []), make_session(AllPermits(), [])
+        assert want(a, 1, 128, (0, 8), (0, 16)) and want(b, 1, 256, (0, 8), (0, 16))
+        await sched._lookup(a, a.want, [12])
+        await sched._lookup(b, b.want, [12])
+        key = vfs.source_key(LISTING.source('/r', 12))
+        preview = sched._jobs[(key, 'preview')]
+        assert {w[0] for w in preview.waiters} == {a, b}
+        sched._drop_preview(sched._jobs[(key, 128)])
+        only_b = [w[0] for w in preview.waiters] == [b] and sched._jobs[(key, 'preview')] is preview
+        sched._drop_preview(sched._jobs[(key, 256)])
+        return only_b, (key, 'preview') in sched._jobs, preview.waiters
+    only_b, registered, left = asyncio.run(scenario())
+    assert only_b and not registered and left == []

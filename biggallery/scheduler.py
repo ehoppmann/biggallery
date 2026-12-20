@@ -179,7 +179,9 @@ class Scheduler:
                 log.exception('scheduler step failed')
 
     def _queue_full(self):
-        return len(self._queue) + len(self._previews) >= 4 * self._pool_size
+        # Look-ahead preview jobs wait beside their full decodes and mostly never run, so they do not count.
+        jobs = sum(1 for job in self._queue if not job.preview)
+        return jobs + len(self._previews) >= 4 * self._pool_size
 
     async def _pull(self):
         progress = True
@@ -302,13 +304,13 @@ class Scheduler:
         ranked = []
         for job in self._queue:
             if job.live_waiters():
-                ranked.append((*job.rank(), id(job), job))
+                ranked.append((job.rank(), job))
             else:
                 self._forget(job)
-        ranked.sort()
+        # Stable: equal ranks keep queue (creation) order, e.g. a container tile's children in their tile order.
+        ranked.sort(key=lambda entry: entry[0])
         waiting = []
-        for entry in ranked:
-            job = entry[-1]
+        for _, job in ranked:
             if not job.waiters:
                 continue  # a preview dropped earlier in this pass, when its full job went out
             if self._inflight >= self._pool_size:
@@ -325,22 +327,29 @@ class Scheduler:
                 continue
             self._forget(job)
             if not job.preview:
-                self._drop_preview(job.key[0])
+                self._drop_preview(job)
             self._inflight += 1
             self.dispatched += 1
             asyncio.ensure_future(self._execute(job, release))
         self._queue = waiting
 
     def _forget(self, job):
+        # A dropped preview stays in the queue until the next pass, and by then a new preview job for the same file
+        # (another session's lookup) may own the key.
         if self._jobs.get(job.key) is job:
             del self._jobs[job.key]
 
-    def _drop_preview(self, source_key):
-        # The full decode has started, so a preview still waiting would only make the disk read the file again.
-        preview = self._jobs.get((source_key, 'preview'))
-        if preview is not None:
+    def _drop_preview(self, full):
+        # ``full`` has started, so its preview would only make the disk read the file again. Waiters of other
+        # sessions or streams (another tier) keep the preview.
+        preview = self._jobs.get((full.key[0], 'preview'))
+        if preview is None:
+            return
+        started = {(id(w[0]), w[1], w[2]) for w in full.waiters}
+        preview.waiters = [w for w in preview.waiters if (id(w[0]), w[1], w[2]) not in started]
+        preview.seen = {(id(w[0]), w[1], w[2], w[3]) for w in preview.waiters}
+        if not preview.waiters:
             self._forget(preview)
-            preview.waiters = []
 
     async def _execute(self, job, release):
         try:

@@ -236,7 +236,7 @@ class Session:
     def reset_validation(self):
         """Check every tile served in this folder generation again (the user asked to re-check)."""
         self._validated = set(self._known)
-        self._to_validate.extend(self._known)
+        self._to_validate.extend(sorted(self._known))  # forward through the folder, like the thumbnails
         self._validate_event.set()
 
     async def run_validator(self):
