@@ -6,23 +6,26 @@ import zipfile
 import pytest
 
 from biggallery import vfs
-from biggallery.executors import Executors
+from biggallery.executors import DeviceDown, Executors
 from biggallery.listing import ListingService
 from biggallery.previews import PreviewService
 
 
 class CountingExecutors(Executors):
-    """Counts run_io calls by function name, optionally slowing directory scans."""
+    """Counts run_io calls by function name, optionally slowing directory scans or failing them."""
 
-    def __init__(self, scan_delay=0.0):
+    def __init__(self, scan_delay=0.0, scan_down=False):
         super().__init__()
         self.calls = []
         self.scan_delay = scan_delay
+        self.scan_down = scan_down
 
     async def run_io(self, dev, fn, *args):
         self.calls.append(fn.__name__)
         if fn is vfs.scan_dir and self.scan_delay:
             await asyncio.sleep(self.scan_delay)
+        if fn is vfs.scan_dir and self.scan_down:
+            raise DeviceDown('down')
         return await super().run_io(dev, fn, *args)
 
 
@@ -94,13 +97,45 @@ def test_a_child_on_another_device_keeps_its_device(tmp_path, monkeypatch):
     assert source.dev == 4242
 
 
-def test_an_unreadable_child_is_skipped(tmp_path):
+def test_an_unreadable_child_is_skipped_until_it_can_be_read(tmp_path):
     files(tmp_path / 'top', 'a/a1.jpg', 'b/b1.jpg')
     os.chmod(tmp_path / 'top' / 'a', 0)
+    svc = service(tmp_path)
     try:
-        assert names(pick(service(tmp_path), ['top'])) == ['top/b/b1.jpg']
+        assert names(pick(svc, ['top'])) == ['top/b/b1.jpg']
+        assert names(pick(svc, ['top'])) == ['top/b/b1.jpg']
     finally:
         os.chmod(tmp_path / 'top' / 'a', 0o755)
+    assert names(pick(svc, ['top'])) == ['top/a/a1.jpg', 'top/b/b1.jpg']
+
+
+def test_a_damaged_archive_child_is_retried(tmp_path):
+    files(tmp_path / 'top', 'b/b1.jpg')
+    (tmp_path / 'top' / 'a.zip').write_bytes(b'PK not really')
+    svc = service(tmp_path)
+    assert names(pick(svc, ['top'])) == ['top/b/b1.jpg']
+    archive(tmp_path / 'top' / 'a.zip', 'a1.jpg')
+    assert names(pick(svc, ['top'])) == ['top/a.zip/a1.jpg', 'top/b/b1.jpg']
+
+
+def test_a_child_on_a_down_device_fails_the_tile_and_is_not_remembered(tmp_path):
+    files(tmp_path / 'top', 'b/b1.jpg')
+    svc = service(tmp_path, CountingExecutors(scan_down=True))
+    with pytest.raises(DeviceDown):
+        pick(svc, ['top'])
+    assert not svc._memo
+
+
+def test_concurrent_requests_share_one_computation(tmp_path):
+    files(tmp_path / 'top', 'b/b1.jpg', 'c/c1.jpg')
+    ex = CountingExecutors(scan_delay=0.02)
+    svc = service(tmp_path, ex)
+
+    async def both():
+        loc, dev = vfs.Location(('top',)), os.stat(tmp_path).st_dev
+        return await asyncio.gather(svc.sources(loc, dev, lambda: True), svc.sources(loc, dev, lambda: True))
+    first, second = asyncio.run(both())
+    assert names(first) == names(second) == ['top/b/b1.jpg', 'top/c/c1.jpg'] and ex.calls.count('scan_dir') == 2
 
 
 def test_choices_are_reused_until_something_read_for_them_changes(tmp_path):
@@ -135,7 +170,8 @@ def test_a_new_run_recomputes_folders_but_reuses_stored_archive_choices(tmp_path
     assert cache.flush()
     ex = CountingExecutors()
     assert names(pick(service(tmp_path, ex, cache), ['top'])) == ['top/b/b1.jpg']
-    assert 'scan_dir' in ex.calls
+    # The folder's own stored listing is reused (its mtime is unchanged); its subfolder is read again.
+    assert 'scan_dir' in ex.calls and 'scan' not in ex.calls
 
     def no_parsing(*args):
         raise AssertionError('archive parsed again')
@@ -161,8 +197,9 @@ def test_slow_choices_finish_while_wanted_and_stop_when_not(tmp_path):
 
     async def waited_too_long():
         with pytest.raises(asyncio.TimeoutError):
-            await asyncio.wait_for(asyncio.shield(asyncio.ensure_future(svc.sources(loc, dev, lambda: True))), 0.02)
-        await asyncio.sleep(0.5)
+            await asyncio.wait_for(svc.sources(loc, dev, lambda: True), 0.02)
+        while svc._work:
+            await asyncio.sleep(0.01)
         ex.calls.clear()
         return names(await svc.sources(loc, dev, lambda: True)), list(ex.calls)
     found, calls = asyncio.run(waited_too_long())

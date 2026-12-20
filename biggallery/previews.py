@@ -26,7 +26,7 @@ PREVIEW_KEY_PREFIX = 'preview/'
 
 class _Picks(NamedTuple):
     sources: tuple
-    stamps: tuple  # ((rel, is_directory, stamp), ...)
+    stamps: tuple  # (rel, is_directory, stamp, ((child name, is_directory, stamp), ...))
     dev: int
 
 
@@ -45,19 +45,21 @@ def _first_images(entries, k):
     return heapq.nsmallest(k, (e for e in entries if e[1] == vfs.KIND_IMAGE), key=lambda e: natural_sort_key(e[0]))
 
 
-def _archive_members(folders, inner):
-    entries = folders[inner]
+def _archive_members(tree, inner):
+    entries = tree.folder(inner)
     picked = _first_images(entries, PREVIEW_SLOTS)
     subfolders = sorted((e[0] for e in entries if e[1] == vfs.KIND_DIR), key=natural_sort_key)
     for name in subfolders[:PREVIEW_SUBFOLDERS]:
         if len(picked) >= PREVIEW_SLOTS:
             break
-        picked += _first_images(folders.get(inner + (name,), ()), PREVIEW_SLOTS - len(picked))
+        picked += _first_images(tree.folders.get(inner + (name,), ()), PREVIEW_SLOTS - len(picked))
     return [member for _, _, member in picked]
 
 
 def _unchanged(root, stamps):
-    return all(vfs.stamp(root, rel, directory) == value for rel, directory, value in stamps)
+    rel, directory, own, children = stamps
+    now, inside = vfs.stamps(root, rel, directory, [(name, is_dir) for name, is_dir, _ in children])
+    return now == own and inside == [value for _, _, value in children]
 
 
 class PreviewService:
@@ -95,7 +97,9 @@ class PreviewService:
     async def _picks(self, loc, dev, wanted):
         loc_id = self._listings.register(loc)
         work = self._work.get(loc_id)
-        if work is not None:
+        if work is not None and not work.task.done():
+            if self._ex.is_down(dev):
+                raise DeviceDown(f'device {dev} is not responding')
             work.wanted.append(wanted)
         else:
             work = self._work[loc_id] = _Work(wanted)
@@ -111,13 +115,18 @@ class PreviewService:
 
     async def _compute(self, loc_id, loc, dev, work):
         known = self._memo.get(loc_id)
-        if known is not None and await self._ex.run_io(known.dev, _unchanged, self._root, known.stamps):
-            self._memo.move_to_end(loc_id)
-            return known
+        if known is not None:
+            if await self._ex.run_io(known.dev, _unchanged, self._root, known.stamps):
+                self._memo.move_to_end(loc_id)
+                if loc.inner is not None and self._cache is not None:
+                    self._cache.touch_listing(PREVIEW_KEY_PREFIX + loc_id)
+                return known
+            if not work.still_wanted():
+                return None
         if loc.inner is None:
             picks = await self._folder(loc_id, work)
         else:
-            picks = await self._archive(loc_id, loc, dev, work)
+            picks = await self._archive(loc_id, loc, dev, work, try_stored=known is None)
         if picks is not None:
             self._memo[loc_id] = picks
             self._memo.move_to_end(loc_id)
@@ -129,48 +138,49 @@ class PreviewService:
         listing = await self._listings.get_validated(loc_id)
         first = listing.n_containers
         sources = [listing.source(self._root, i) for i in range(first, min(len(listing), first + PREVIEW_SLOTS))]
-        stamps = [(listing.loc.rel, True, listing.validator)]
-        children = [i for i in range(first) if listing.kinds[i] in vfs.OPENABLE_KINDS][:PREVIEW_SUBFOLDERS]
-        for index in children:
+        children = []
+        for index in [i for i in range(first) if listing.kinds[i] in vfs.OPENABLE_KINDS][:PREVIEW_SUBFOLDERS]:
             if len(sources) >= PREVIEW_SLOTS:
                 break
             if not work.still_wanted():
                 return None
-            child = listing.child_location(index)
+            child, is_dir = listing.child_location(index), listing.kinds[index] == vfs.KIND_DIR
             try:
-                if listing.kinds[index] == vfs.KIND_ZIP:
+                if is_dir:
+                    dev, mtime_ns, entries = await self._ex.run_io(listing.dev, vfs.scan_dir, self._root, child.rel)
+                    sources += [vfs.FileSource(dev, self._root, child.rel + (name,))
+                                for name, _ in _first_images(entries, PREVIEW_SLOTS - len(sources))]
+                    stamp = (mtime_ns,)
+                else:
                     picks = await self._picks(child, listing.dev, work.still_wanted)
                     if picks is None:
                         return None
                     sources += picks.sources[:PREVIEW_SLOTS - len(sources)]
-                    stamps += picks.stamps
-                else:
-                    dev, mtime_ns, entries = await self._ex.run_io(listing.dev, vfs.scan_dir, self._root, child.rel)
-                    sources += [vfs.FileSource(dev, self._root, child.rel + (name,))
-                                for name, _ in _first_images(entries, PREVIEW_SLOTS - len(sources))]
-                    stamps.append((child.rel, True, (mtime_ns,)))
+                    stamp = picks.stamps[2]
             except DeviceDown:
                 raise
             except (OSError, vfs.SourceError):
-                continue
-        return _Picks(tuple(sources), tuple(stamps), listing.dev)
+                stamp = None  # retried once it can be opened (or, for a damaged archive, on every request)
+            children.append((listing.names[index], is_dir, stamp))
+        return _Picks(tuple(sources), (listing.loc.rel, True, listing.validator, tuple(children)), listing.dev)
 
-    async def _archive(self, loc_id, loc, dev, work):
+    async def _archive(self, loc_id, loc, dev, work, try_stored):
         key = PREVIEW_KEY_PREFIX + loc_id
-        stored = None if self._cache is None else await self._ex.run_cpu(self._cache.get_listing, key)
-        if stored is not None:
-            stamps = ((loc.rel, False, tuple(stored['stamp'])),)
-            if await self._ex.run_io(dev, _unchanged, self._root, stamps):
-                self._cache.touch_listing(key)
-                members = [vfs.Member(*m) for m in stored['members']]
-                return _Picks(tuple(vfs.ZipSource(dev, self._root, loc.rel, m) for m in members), stamps, dev)
-            if not work.still_wanted():
-                return None
+        if try_stored and self._cache is not None:
+            stored = await self._ex.run_cpu(self._cache.get_listing, key)
+            if stored is not None:
+                stamp = tuple(stored['stamp'])
+                if await self._ex.run_io(dev, vfs.stamp, self._root, loc.rel, False) == stamp:
+                    self._cache.touch_listing(key)
+                    return self._archive_picks(loc, [vfs.Member(*m) for m in stored['members']], stamp, dev)
+                if not work.still_wanted():
+                    return None
         tree = await self._ex.run_io(dev, vfs.zip_tree, self._root, loc.rel)
-        if loc.inner not in tree.folders:
-            raise FileNotFoundError(f'no folder {"/".join(loc.inner)} in the archive')
-        members = _archive_members(tree.folders, loc.inner)
+        members = _archive_members(tree, loc.inner)
         if self._cache is not None:
             self._cache.put_listing(key, {'stamp': list(tree.validator), 'members': [list(m) for m in members]})
-        sources = tuple(vfs.ZipSource(tree.dev, self._root, loc.rel, m) for m in members)
-        return _Picks(sources, ((loc.rel, False, tree.validator),), tree.dev)
+        return self._archive_picks(loc, members, tree.validator, tree.dev)
+
+    def _archive_picks(self, loc, members, stamp, dev):
+        sources = tuple(vfs.ZipSource(dev, self._root, loc.rel, member) for member in members)
+        return _Picks(sources, (loc.rel, False, stamp, ()), dev)

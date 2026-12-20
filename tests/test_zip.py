@@ -193,10 +193,10 @@ def test_viewed_listing_is_not_evicted_by_previews(tmp_path):
             (root / f'd{d}' / f'{i}.jpg').write_bytes(b'x')
 
     async def scenario():
-        pinned = set()
-        svc = ListingService(vfs.canonical_root(str(root)), Executors(), 1, lambda *a: None,
+        pinned, ex = set(), Executors()
+        svc = ListingService(vfs.canonical_root(str(root)), ex, 1, lambda *a: None,
                              pinned=lambda: pinned, memory_bytes=200_000)
-        previews = PreviewService(svc.root, Executors(), svc)
+        previews = PreviewService(svc.root, ex, svc)
         top = await svc.get(svc.root_id)
         pinned.add(top.loc_id)
         for d in range(12):

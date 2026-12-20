@@ -109,7 +109,7 @@ class Scheduler:
         self._pool = pool
         self._ex = executors
         self._pool_size = pool_size
-        self._previewer = previews
+        self._preview_service = previews
         self.sessions = []
         self._jobs = {}
         self._queue = []
@@ -250,10 +250,10 @@ class Scheduler:
             asyncio.ensure_future(self._preview(*item))
 
     async def _preview(self, session, stream, index, loc, dev):
-        lookup = asyncio.ensure_future(self._previewer.sources(loc, dev, lambda: session.wants(stream, index)))
-        lookup.add_done_callback(lambda f: f.cancelled() or f.exception())
         try:
-            sources = await asyncio.wait_for(asyncio.shield(lookup), IO_STUCK_AFTER_S)
+            # Giving up the wait does not stop the lookup: it goes on while the tile is still wanted.
+            sources = await asyncio.wait_for(
+                self._preview_service.sources(loc, dev, lambda: session.wants(stream, index)), IO_STUCK_AFTER_S)
         except (asyncio.TimeoutError, DeviceDown):
             sources = None
         except (OSError, vfs.SourceError):

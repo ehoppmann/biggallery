@@ -293,9 +293,7 @@ class ListingService:
                 dev, mtime_ns, entries = vfs.scan_dir(self.root, loc.rel, progress)
                 return Listing(loc_id, loc, dev, entries, crumbs, validator=(mtime_ns,))
             archive = vfs.zip_tree(self.root, loc.rel)
-            if loc.inner not in archive.folders:
-                raise FileNotFoundError(f'no folder {"/".join(loc.inner)} in the archive')
-            return Listing(loc_id, loc, archive.dev, archive.folders[loc.inner], crumbs, validator=archive.validator)
+            return Listing(loc_id, loc, archive.dev, archive.folder(loc.inner), crumbs, validator=archive.validator)
 
         listing = await self._ex.run_io(self._dev_hint(loc), scan)
         previous = self._cache.get(loc_id)

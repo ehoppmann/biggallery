@@ -6,6 +6,7 @@ directory descriptor, so a symlink anywhere below the root is never followed, ev
 it was listed.
 """
 import collections
+import errno
 import fcntl
 import hashlib
 import os
@@ -223,24 +224,60 @@ def scan_dir(root, rel, progress=None):
         os.close(fd)
 
 
-def stamp(root, rel, directory):
-    """Return what changes when a directory's entries or a file's contents change, without following symlinks.
+def _gone(exc):
+    return isinstance(exc, (FileNotFoundError, NotADirectoryError, PermissionError)) or exc.errno == errno.ELOOP
+
+
+def _stamp_of(st, directory):
+    return (st.st_mtime_ns,) if directory else (st.st_size, st.st_mtime_ns)
+
+
+def stamps(root, rel, directory, children=()):
+    """Return the stamps of ``rel`` and of entries directly inside it, from one walk down from the root.
+
+    A stamp is what changes when a directory's entries or a file's contents change: ``(mtime_ns,)`` for a
+    directory, ``(size, mtime_ns)`` for a file, or None if it is gone, not accessible or a symlink.
 
     :param str root: canonical root
     :param tuple rel: path below the root
     :param bool directory: whether ``rel`` names a directory (else a file, e.g. an archive)
-    :return: ``(mtime_ns,)`` for a directory, ``(size, mtime_ns)`` for a file, or None if it cannot be opened
-    :rtype: tuple | None
+    :param children: ``(name, is_directory)`` pairs of entries of the directory ``rel``
+    :return: ``(stamp, [stamp per child])``
+    :rtype: tuple
+    :raises OSError: for errors other than a missing or inaccessible path (e.g. I/O errors on a failing share)
     """
     try:
         fd = open_below(root, rel, directory=directory)
-    except OSError:
-        return None
+    except OSError as exc:
+        if _gone(exc):
+            return None, [None] * len(children)
+        raise
     try:
-        st = os.fstat(fd)
+        inside = []
+        for name, is_dir in children:
+            try:
+                _check_component(name)
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except OSError as exc:
+                if not _gone(exc):
+                    raise
+                inside.append(None)
+                continue
+            inside.append(None if stat.S_ISLNK(st.st_mode) else _stamp_of(st, is_dir))
+        return _stamp_of(os.fstat(fd), directory), inside
     finally:
         os.close(fd)
-    return (st.st_mtime_ns,) if directory else (st.st_size, st.st_mtime_ns)
+
+
+def stamp(root, rel, directory):
+    """Return the stamp of ``rel`` (see :func:`stamps`).
+
+    :param str root: canonical root
+    :param tuple rel: path below the root
+    :param bool directory: whether ``rel`` names a directory
+    :rtype: tuple | None
+    """
+    return stamps(root, rel, directory)[0]
 
 
 def validator_of(src):
@@ -360,6 +397,18 @@ class ZipTree(NamedTuple):
     validator: tuple
     folders: dict
     members: dict
+
+    def folder(self, inner):
+        """Return the ``(name, kind, member)`` entries of the archive's folder ``inner``.
+
+        :param tuple inner: folder path inside the archive (``()`` for its root)
+        :rtype: list
+        :raises FileNotFoundError: if the archive has no such folder
+        """
+        entries = self.folders.get(inner)
+        if entries is None:
+            raise FileNotFoundError(f'no folder {"/".join(inner)} in the archive')
+        return entries
 
 
 _zip_memo = collections.OrderedDict()
