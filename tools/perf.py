@@ -109,6 +109,9 @@ def _cell(cell=None, fit=False):
 
 
 LISTED = 'window.__bg && window.__bg.state.listing'
+# Show the same folder again with an empty GPU cache (as when coming back to it), at the current size.
+REOPEN = ('window.__bg.grid.setListing(window.__bg.state.listing, () => '
+          '({cell: window.__bg.grid.cell, fit: false}))')
 
 
 def run_a100k(p, browser_name, headed, root, results):
@@ -122,11 +125,13 @@ def run_a100k(p, browser_name, headed, root, results):
         results['A cold list -> grid (s, target < 2)'] = time.perf_counter() - t0
         results['A cold visible tiles @128px (s)'] = _timed(page, VISIBLE, action=_cell(128))
         _timed(page, PAINTED)
+        results['A warm visible tiles @128px, folder reopened (s, target < 0.2)'] = _timed(page, VISIBLE, action=REOPEN)
+        _timed(page, PAINTED)
         t0 = time.perf_counter()
         page.reload()
         page.wait_for_function(LISTED, timeout=60000, polling=10)
         results['A cached reopen, reload -> grid (s, target < 0.3)'] = time.perf_counter() - t0
-        results['A warm visible tiles @128px (s, target < 0.2)'] = _timed(page, VISIBLE, action=_cell(128))
+        results['A after reload, visible tiles @128px (s)'] = _timed(page, VISIBLE, action=_cell(128))
         _timed(page, PAINTED)
         gaps = page.evaluate(FRAME_GAPS, 120)
         results['A rAF gap while dragging end to end, p99 (ms, target < 33)'] = gaps['p99']

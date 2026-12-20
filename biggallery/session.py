@@ -13,7 +13,7 @@ import math
 from typing import NamedTuple
 
 from biggallery import protocol, vfs
-from biggallery.config import CREDIT_BYTES, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS, VALIDATE_BATCH
+from biggallery.config import CREDIT_BYTES, DECODE_SPLIT, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS, VALIDATE_BATCH
 from biggallery.executors import DeviceDown
 from biggallery.tiles import FMT_COUNT, FMT_ERROR, FMT_INVALIDATE, INVALIDATE_RECORD, to_rgba
 from biggallery.utils import bitmap_indices, center_out_sorted
@@ -359,7 +359,12 @@ class Session:
             tier = rec_tier
         if not batch:
             return None
-        pixels = iter(await self._ex.run_cpu(to_rgba, [r for _, _, r in batch if r.fmt < FMT_ERROR]))
+        # Decoding stored WebP tiles dominates frame building; Pillow releases the GIL, so split it across threads.
+        stored = [r for _, _, r in batch if r.fmt < FMT_ERROR]
+        step = max(1, -(-len(stored) // DECODE_SPLIT))
+        parts = await asyncio.gather(*(self._ex.run_cpu(to_rgba, stored[i:i + step])
+                                       for i in range(0, len(stored), step)))
+        pixels = iter([px for part in parts for px in part])
         if self.want is not None and self.want.stream == want.stream:
             queued, sent_seq = self._queued, self._sent_seq
         self._seq += 1
