@@ -4,7 +4,7 @@ import base64
 import biggallery.scheduler as scheduler_mod
 from biggallery import vfs
 from biggallery.config import CREDIT_BYTES
-from biggallery.executors import DeviceDown
+from biggallery.executors import DeviceDown, Executors
 from biggallery.jobs import ERR_DECODE, FMT_RAW, JobError, ThumbResult, Tile
 from biggallery.listing import Listing
 from biggallery.scheduler import Scheduler
@@ -395,3 +395,24 @@ def test_container_count_waits_for_its_children():
     before, after = asyncio.run(scenario())
     assert before == []
     assert sorted(after[:2]) == [(0, 1, 0), (0, 2, 0)] and after[2] == (0, 0, 4)
+
+
+def test_split_decoding_keeps_each_payload_on_its_record():
+    async def scenario():
+        sent = []
+        s = make_session(Executors(), sent)
+        assert want(s, 1, 64, (0, 23), (0, 23))
+        stream = s.want.stream
+        for i in s.next_misses(23):
+            record = ERROR_RECORD if i % 3 == 0 else Record(1, 1, FMT_RAW, bytes([i, i, i, i]))
+            s.offer(stream, i, record)
+        task = asyncio.ensure_future(s.run_sender())
+        await asyncio.sleep(0.2)
+        s.close()
+        await asyncio.wait_for(task, 2)
+        return [r for frame in sent for r in decode_frame(frame)[3]]
+    records = asyncio.run(scenario())
+    assert len(records) == 23
+    for index, kind, w, h, data in records:
+        assert kind == (1 if index % 3 == 0 else 0)
+        assert data == (b'' if index % 3 == 0 else bytes([index] * 4))

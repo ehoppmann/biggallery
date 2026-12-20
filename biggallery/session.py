@@ -361,7 +361,7 @@ class Session:
             return None
         # Decoding stored WebP tiles dominates frame building; Pillow releases the GIL, so split it across threads.
         stored = [r for _, _, r in batch if r.fmt < FMT_ERROR]
-        step = max(1, -(-len(stored) // DECODE_SPLIT))
+        step = max(1, math.ceil(len(stored) / DECODE_SPLIT))
         parts = await asyncio.gather(*(self._ex.run_cpu(to_rgba, stored[i:i + step])
                                        for i in range(0, len(stored), step)))
         pixels = iter([px for part in parts for px in part])
