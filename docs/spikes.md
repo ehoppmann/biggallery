@@ -91,3 +91,27 @@ tiers 8/16 were measured headless.
   letterboxed and stretched embedded thumbnails, and one file without EXIF).
 - SMB read-ahead and hung-share behaviour: no network share is reachable from the build environment; recorded
   manually on the user's share.
+
+## 6. Viewer zoom (follow-up, 2026-12-19)
+
+`tools/spikes/zoom_spike.py` (page `zoom_spike.html`), headed, 1400x900 @2x, on zone-plate JPEGs (worst case for
+resampling): a 24 MP 6000x4000 photo and a 100 MP 20000x5000 panorama. Mode (a) lays the image out at its natural
+size and zooms with `transform: translate() scale()`; mode (b) sets `width`/`height` to the displayed size and
+moves it with `translate()`. Reference: today's CSS fit (`max-width/max-height` in a flex box). The pinch is a
+scripted 2 s zoom from fit to 4 device px per image px about the pane centre, one step per rAF.
+
+| | Chrome (a) | Chrome (b) | Firefox (a) | Firefox (b) |
+|---|---|---|---|---|
+| 24 MP at fit vs reference, mean abs diff per channel | 0.0 | 0.0 | 0.0 | 0.0 |
+| 100 MP at fit vs reference | 2.8 | 2.8 | 0.0 | 0.0 |
+| 24 MP pinch, frame interval p50 / p99 / max (ms) | 16.7 / 18.6 / 18.7 | 16.7 / 18.4 / 18.6 | 16.7 / 17.2 / 17.3 | 16.7 / 17.2 / 20.2 |
+| 100 MP pinch, frames in 2 s; p99 / max (ms) | ~70; 148-198 | ~70; 133-135 | ~118; 17 / 67 | ~120; 17 / 33 |
+
+**Decisions**
+- The two modes look the same: in Chrome the 100 MP difference is identical for (a) and (b) (they are
+  pixel-identical to each other; the reference differs by sub-pixel centring), and Firefox matches the reference
+  exactly.
+- Both are smooth on a 24 MP photo. On a 100 MP panorama Chrome drops to ~35 fps in either mode (re-rastering a
+  huge image); Firefox stays at 60.
+- Use (b), layout size plus `translate()`: it ties or is slightly better everywhere and keeps the browser's normal
+  image-resampling path. Memory was not measured separately: both modes hold the same decoded image.

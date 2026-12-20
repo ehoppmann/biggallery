@@ -2,7 +2,15 @@
 /**
  * The full-size viewer: shows one original in the right pane (fit to the pane), steps through the folder's
  * images, cancels the previous image's request before loading the next, and preloads the neighbours.
+ *
+ * Zoom: a pinch (ctrl/cmd+wheel) zooms about the pointer, from fit up to MAX_DEVICE_ZOOM device pixels per image
+ * pixel; a two-finger scroll or a drag pans while zoomed; double-click toggles fit and 100% (one image pixel per
+ * device pixel). The image is laid out at its displayed size and moved with a translate (docs/spikes.md, 6).
+ * Until it has loaded it is shown with plain CSS fit and zoom input is ignored.
  */
+import { isPinch, pinchFactor } from './gestures.js';
+
+const MAX_DEVICE_ZOOM = 4;
 
 /** @typedef {import('./api.js').Listing} Listing */
 
@@ -23,10 +31,27 @@ export class Viewer {
   constructor(root, onError) {
     this.root = root;
     this.img = /** @type {HTMLImageElement} */ (root.querySelector('img'));
+    this.img.draggable = false;
     this.img.addEventListener('error', () => { if (this.img.getAttribute('src')) onError(); });
+    this.img.addEventListener('load', () => this.loaded());
     /** @type {Listing | null} */ this.listing = null;
     this.index = -1;
     /** @type {HTMLImageElement[]} */ this.preloads = [];
+    this.natW = 0;  // 0 until the shown image has loaded
+    this.natH = 0;
+    this.fitScale = 1;
+    this.scale = 1;
+    this.tx = 0;
+    this.ty = 0;
+    /** @type {{x: number, y: number, tx: number, ty: number} | null} */ this.drag = null;
+    this.scheduled = false;
+    root.addEventListener('wheel', (ev) => this.onWheel(ev), { passive: false });
+    root.addEventListener('dblclick', (ev) => this.onDoubleClick(ev));
+    root.addEventListener('pointerdown', (ev) => this.onPointerDown(ev));
+    root.addEventListener('pointermove', (ev) => this.onPointerMove(ev));
+    root.addEventListener('pointerup', () => this.endDrag());
+    root.addEventListener('pointercancel', () => this.endDrag());
+    new ResizeObserver(() => this.resized()).observe(root);
   }
 
   /** @returns {boolean} */
@@ -35,7 +60,7 @@ export class Viewer {
   }
 
   /**
-   * Show image `index` of `listing`.
+   * Show image `index` of `listing`, fitted to the pane.
    * @param {Listing} listing
    * @param {number} index
    */
@@ -46,7 +71,7 @@ export class Viewer {
     this.index = index;
     this.root.hidden = false;
     if (unchanged) return;
-    this.img.removeAttribute('src');
+    this.unload();
     this.img.alt = listing.names[index];
     this.img.src = fileUrl(listing, index);
     for (const p of this.preloads) p.removeAttribute('src');
@@ -73,9 +98,144 @@ export class Viewer {
 
   close() {
     this.root.hidden = true;
-    this.img.removeAttribute('src');
+    this.unload();
     for (const p of this.preloads) p.removeAttribute('src');
     this.preloads = [];
     this.index = -1;
+  }
+
+  /** Stop showing the current image (cancelling its request) and go back to the loading state. */
+  unload() {
+    this.img.removeAttribute('src');
+    this.img.removeAttribute('style');
+    this.root.classList.add('loading');
+    this.root.classList.remove('zoomed');
+    this.natW = this.natH = 0;
+    this.drag = null;
+  }
+
+  loaded() {
+    if (!this.img.getAttribute('src') || !this.img.naturalWidth) return;
+    this.natW = this.img.naturalWidth;
+    this.natH = this.img.naturalHeight;
+    this.root.classList.remove('loading');
+    this.toFit();
+  }
+
+  toFit() {
+    this.fitScale = Math.min(1, this.root.clientWidth / this.natW, this.root.clientHeight / this.natH);
+    this.scale = this.fitScale;
+    this.clampPan();
+    this.schedule();
+  }
+
+  /** @returns {number} the largest scale (CSS px per image px) */
+  maxScale() {
+    return Math.max(this.fitScale, MAX_DEVICE_ZOOM / (window.devicePixelRatio || 1));
+  }
+
+  /**
+   * Zoom to `scale` (clamped to fit..max), keeping the image point under pane point (`x`, `y`) in place.
+   * @param {number} scale
+   * @param {number} x
+   * @param {number} y
+   */
+  zoomAt(scale, x, y) {
+    const next = Math.max(this.fitScale, Math.min(this.maxScale(), scale));
+    this.tx = x - (x - this.tx) * next / this.scale;
+    this.ty = y - (y - this.ty) * next / this.scale;
+    this.scale = next;
+    this.clampPan();
+    this.schedule();
+  }
+
+  /** Keep the image covering the pane along each axis it overflows, and centred along the others. */
+  clampPan() {
+    const clamp = (/** @type {number} */ t, /** @type {number} */ size, /** @type {number} */ pane) => (
+      size <= pane ? (pane - size) / 2 : Math.min(0, Math.max(pane - size, t)));
+    this.tx = clamp(this.tx, this.natW * this.scale, this.root.clientWidth);
+    this.ty = clamp(this.ty, this.natH * this.scale, this.root.clientHeight);
+  }
+
+  resized() {
+    if (!this.natW) return;
+    const atFit = this.scale <= this.fitScale;
+    this.fitScale = Math.min(1, this.root.clientWidth / this.natW, this.root.clientHeight / this.natH);
+    if (atFit || this.scale < this.fitScale) this.toFit();
+    else {
+      this.clampPan();
+      this.schedule();
+    }
+  }
+
+  schedule() {
+    if (this.scheduled) return;
+    this.scheduled = true;
+    requestAnimationFrame(() => {
+      this.scheduled = false;
+      if (!this.natW) return;
+      const style = this.img.style;
+      style.width = `${this.natW * this.scale}px`;
+      style.height = `${this.natH * this.scale}px`;
+      style.transform = `translate(${this.tx}px, ${this.ty}px)`;
+      this.root.classList.toggle('zoomed', this.scale > this.fitScale);
+    });
+  }
+
+  /**
+   * @param {MouseEvent} ev
+   * @returns {[number, number]} the event's position in the pane
+   */
+  panePoint(ev) {
+    const rect = this.root.getBoundingClientRect();
+    return [ev.clientX - rect.left, ev.clientY - rect.top];
+  }
+
+  /** @param {WheelEvent} ev */
+  onWheel(ev) {
+    ev.preventDefault();
+    if (!this.natW) return;
+    if (isPinch(ev)) {
+      this.zoomAt(this.scale * pinchFactor(ev), ...this.panePoint(ev));
+    } else {
+      const k = ev.deltaMode === 1 ? 30 : 1;
+      this.tx -= ev.deltaX * k;
+      this.ty -= ev.deltaY * k;
+      this.clampPan();
+      this.schedule();
+    }
+  }
+
+  /** @param {MouseEvent} ev */
+  onDoubleClick(ev) {
+    if (!this.natW) return;
+    if (this.scale > this.fitScale) {
+      this.toFit();
+      return;
+    }
+    const actual = 1 / (window.devicePixelRatio || 1);
+    this.zoomAt(actual > this.fitScale ? actual : this.maxScale(), ...this.panePoint(ev));
+  }
+
+  /** @param {PointerEvent} ev */
+  onPointerDown(ev) {
+    if (ev.button !== 0 || !this.natW || this.scale <= this.fitScale) return;
+    this.root.setPointerCapture(ev.pointerId);
+    this.drag = { x: ev.clientX, y: ev.clientY, tx: this.tx, ty: this.ty };
+    this.root.classList.add('dragging');
+  }
+
+  /** @param {PointerEvent} ev */
+  onPointerMove(ev) {
+    if (!this.drag) return;
+    this.tx = this.drag.tx + ev.clientX - this.drag.x;
+    this.ty = this.drag.ty + ev.clientY - this.drag.y;
+    this.clampPan();
+    this.schedule();
+  }
+
+  endDrag() {
+    this.drag = null;
+    this.root.classList.remove('dragging');
   }
 }

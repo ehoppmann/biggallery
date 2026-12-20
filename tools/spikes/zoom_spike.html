@@ -1,0 +1,48 @@
+<!DOCTYPE html><html><head><meta charset="utf-8"><style>
+html, body { margin: 0; height: 100%; background: #111418; }
+#pane { position: absolute; inset: 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+#pane img.ref { max-width: 100%; max-height: 100%; object-fit: contain; }
+#pane img.a, #pane img.b { position: absolute; left: 0; top: 0; transform-origin: 0 0; max-width: none; max-height: none; }
+</style></head><body><div id="pane"><img id="img" alt=""></div><script>
+const pane = document.getElementById('pane'), img = document.getElementById('img');
+let mode = 'ref', natW = 0, natH = 0;
+function apply(s, tx, ty) {
+  if (mode === 'a') {
+    img.style.width = `${natW}px`; img.style.height = `${natH}px`;
+    img.style.transform = `translate(${tx}px, ${ty}px) scale(${s})`;
+  } else if (mode === 'b') {
+    img.style.width = `${natW * s}px`; img.style.height = `${natH * s}px`;
+    img.style.transform = `translate(${tx}px, ${ty}px)`;
+  }
+}
+function fit() {
+  const W = pane.clientWidth, H = pane.clientHeight, s = Math.min(1, W / natW, H / natH);
+  return { s, tx: (W - natW * s) / 2, ty: (H - natH * s) / 2, W, H };
+}
+window.spike = {
+  async load(src, m) {
+    mode = m; img.className = m; img.removeAttribute('style');
+    img.src = src; await img.decode(); natW = img.naturalWidth; natH = img.naturalHeight;
+    if (m !== 'ref') { const f = fit(); apply(f.s, f.tx, f.ty); }
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return [natW, natH];
+  },
+  async animate(ms) {
+    const f = fit(), max = Math.max(f.s, 4 / devicePixelRatio), cx = f.W / 2, cy = f.H / 2;
+    const gaps = []; let last = performance.now(); const t0 = last;
+    await new Promise((resolve) => {
+      const step = (now) => {
+        gaps.push(now - last); last = now;
+        const k = Math.min(1, (now - t0) / ms), s = f.s * Math.pow(max / f.s, k);
+        // keep the pane centre fixed: image point under the centre stays there
+        const ix = (cx - f.tx) / f.s, iy = (cy - f.ty) / f.s;
+        apply(s, cx - ix * s, cy - iy * s);
+        if (k < 1) requestAnimationFrame(step); else resolve();
+      };
+      requestAnimationFrame(step);
+    });
+    gaps.shift(); gaps.sort((a, b) => a - b);
+    return { frames: gaps.length, p50: gaps[gaps.length >> 1], p99: gaps[Math.floor(gaps.length * 0.99)], max: gaps[gaps.length - 1] };
+  },
+};
+</script></body></html>

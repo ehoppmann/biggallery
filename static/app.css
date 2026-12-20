@@ -42,10 +42,13 @@ main { flex: 1; display: flex; min-height: 0; }
 .labels { position: absolute; inset: 0; overflow: hidden; pointer-events: none; }
 .label { position: absolute; left: 0; top: 0; font-size: 12px; line-height: 18px; text-align: center;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--text); will-change: transform; }
-#viewer { position: absolute; inset: 0 0 40px 0; background: #111418; display: flex; align-items: center;
-  justify-content: center; }
+#viewer { position: absolute; inset: 0 0 40px 0; background: #111418; overflow: hidden; }
+#viewer img { position: absolute; left: 0; top: 0; user-select: none; }
+#viewer.loading { display: flex; align-items: center; justify-content: center; }
+#viewer.loading img { position: static; max-width: 100%; max-height: 100%; object-fit: contain; }
+#viewer.zoomed { cursor: grab; }
+#viewer.dragging { cursor: grabbing; }
 #viewer[hidden] { display: none; }
-#viewer img { max-width: 100%; max-height: 100%; object-fit: contain; }
 footer { height: 40px; flex: none; display: flex; align-items: center; gap: 10px; padding: 0 16px;
   border-top: 1px solid var(--line); color: var(--muted); }
 footer input { width: 240px; accent-color: var(--accent); }
