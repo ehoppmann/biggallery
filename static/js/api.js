@@ -20,6 +20,16 @@ export class HttpError extends Error {
 }
 
 /**
+ * The URL of image `index`'s original file.
+ * @param {Listing} listing
+ * @param {number} index
+ * @returns {string}
+ */
+export function fileUrl(listing, index) {
+  return `/api/file?loc=${encodeURIComponent(listing.loc)}&gen=${encodeURIComponent(listing.gen)}&index=${index}`;
+}
+
+/**
  * @param {string} loc location id or 'root'
  * @returns {Promise<Listing>}
  */

@@ -109,9 +109,12 @@ def test_download_names_the_original_file(tree, client_for):
     assert 'content-disposition' not in client.get(url).headers
     resp = client.get(f'{url}&download=1')
     assert resp.status_code == 200 and resp.content == (tree / name).read_bytes()
+    assert resp.headers['content-type'] == 'application/octet-stream'
     disposition = resp.headers['content-disposition']
-    assert disposition.startswith('attachment; filename="caf')
+    assert disposition.startswith('attachment; filename="cafe__e_.jpg"; filename*=UTF-8\'\'')
     assert urllib.parse.unquote(disposition.split("filename*=UTF-8''")[1]) == name
+    head = client.head(f'{url}&download=1')
+    assert head.headers['content-disposition'] == disposition and head.content == b''
     flat = client.get(f'/api/open?loc={listing["loc"]}&gen={listing["gen"]}&index=2').json()['loc']
     members = client.get(f'/api/list?loc={flat}').json()
     j = image_index(members, 'f_2.jpg')

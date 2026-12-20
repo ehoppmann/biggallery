@@ -7,12 +7,12 @@
  * pushes an entry marked `opened` (so Back, and Esc, return to the grid); stepping with the arrow keys replaces
  * it.
  */
-import { Channel, PROTOCOL_VERSION, fetchListing, openChild, recheck } from './api.js';
+import { Channel, PROTOCOL_VERSION, fetchListing, fileUrl, openChild, recheck } from './api.js';
 import { Grid } from './grid/grid.js';
 import { isPinch, pinchFactor } from './gestures.js';
 import { MAX_CELL, SLIDER_MAX, cellToSlider, sliderToCell } from './grid/layout.js';
 import { Sidebar } from './sidebar.js';
-import { Viewer, fileUrl } from './viewer.js';
+import { Viewer } from './viewer.js';
 
 /** @typedef {import('./api.js').Listing} Listing */
 /** @typedef {'push' | 'replace' | 'none'} HistoryMode */
@@ -25,6 +25,13 @@ const state = { listing: null, loading: false };
 const status = /** @type {HTMLElement} */ (document.getElementById('status'));
 const crumbs = /** @type {HTMLElement} */ (document.getElementById('crumbs'));
 const slider = /** @type {HTMLInputElement} */ (document.getElementById('size'));
+// In the viewer the status shows the image's name, a link that downloads the original (the server names the file
+// and marks it as an attachment; the empty download attribute keeps an error response from navigating away), and
+// its position. Both nodes are updated in place, so the link keeps keyboard focus while stepping through images.
+const download = document.createElement('a');
+download.title = 'Download the original';
+download.download = '';
+const position = document.createTextNode('');
 slider.max = String(SLIDER_MAX);
 const viewer = new Viewer(/** @type {HTMLElement} */ (document.getElementById('viewer')), () => {
   setStatus('Cannot show this image (it may have changed, or its share is not responding)');
@@ -107,14 +114,10 @@ function applyView(index, mode) {
     viewer.show(listing, index);
     grid.setFrozen(true);
     const images = listing.names.length - listing.nContainers;
-    // The name downloads the original file under its own name (the server sends it as an attachment).
-    const download = document.createElement('a');
     download.textContent = listing.names[index];
     download.href = `${fileUrl(listing, index)}&download=1`;
-    download.download = listing.names[index];
-    download.title = 'Download the original';
-    status.replaceChildren(download, ` — ${(index - listing.nContainers + 1).toLocaleString()} / `
-      + `${images.toLocaleString()}`);
+    position.data = ` — ${(index - listing.nContainers + 1).toLocaleString()} / ${images.toLocaleString()}`;
+    if (download.parentNode !== status) status.replaceChildren(download, position);
     writeHistory(`${listing.loc}/${listing.gen}/${index}`, mode,
       { gen: listing.gen, index, name: listing.names[index], opened });
   } else {

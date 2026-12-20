@@ -8,21 +8,13 @@
  * device pixel). The image is laid out at its displayed size and moved with a translate (docs/spikes.md, 6).
  * Until it has loaded it is shown with plain CSS fit and zoom input is ignored.
  */
+import { fileUrl } from './api.js';
 import { isPinch, pinchFactor, wheelPixels } from './gestures.js';
 
 const MAX_DEVICE_ZOOM = 4;
 const dpr = () => window.devicePixelRatio || 1;
 
 /** @typedef {import('./api.js').Listing} Listing */
-
-/**
- * @param {Listing} listing
- * @param {number} index
- * @returns {string}
- */
-export function fileUrl(listing, index) {
-  return `/api/file?loc=${encodeURIComponent(listing.loc)}&gen=${encodeURIComponent(listing.gen)}&index=${index}`;
-}
 
 export class Viewer {
   /**

@@ -4,7 +4,6 @@ import contextlib
 import json
 import os
 import time
-import urllib.parse
 
 from starlette.applications import Starlette
 from starlette.background import BackgroundTask
@@ -23,6 +22,7 @@ from biggallery.previews import PreviewService
 from biggallery.scheduler import Scheduler
 from biggallery.session import Session
 from biggallery.tiles import TileStore
+from biggallery.utils import content_disposition
 
 STATIC_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), 'static')
 _SECURITY_HEADERS = [
@@ -232,14 +232,6 @@ def _open_original(src):
         raise
 
 
-def _attachment(name):
-    # RFC 6266: the UTF-8 name, plus an ASCII-only fallback for clients that ignore filename*.
-    shown = vfs.display_name(name)
-    fallback = ''.join(ch if ' ' <= ch <= '~' and ch not in '"\\' else '_' for ch in shown)
-    encoded = urllib.parse.quote(shown, safe='')
-    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
-
-
 async def api_file(request):
     """Stream an original image: ``?loc=<id>&gen=<gen>&index=<i>``; ``&download=1`` asks the browser to save it under
     its original name."""
@@ -253,7 +245,9 @@ async def api_file(request):
         return Response(status_code=400)
     headers = {'cache-control': 'private, no-cache'}
     if request.query_params.get('download') == '1':
-        headers['content-disposition'] = _attachment(vfs.source_name(src))
+        headers['content-disposition'] = content_disposition(vfs.display_name(vfs.source_name(src)))
+        # A generic type: Firefox otherwise renames a file whose extension does not match its sniffed type.
+        headers['content-type'] = 'application/octet-stream'
     if isinstance(src, vfs.ZipSource):
         return await _member_response(c, request, src, headers)
     try:

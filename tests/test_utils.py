@@ -2,7 +2,8 @@ import unicodedata
 
 import pytest
 
-from biggallery.utils import content_hash, natural_sort_key, parse_size
+from biggallery.utils import content_disposition, content_hash, natural_sort_key, parse_size
+from biggallery.vfs import display_name
 
 
 def ordered(names):
@@ -42,3 +43,9 @@ def test_parse_size():
 def test_content_hash_is_short_and_stable():
     assert content_hash(b'abc') == content_hash(b'abc')
     assert len(content_hash(b'abc')) == 16
+
+
+def test_content_disposition_escapes_the_fallback_and_encodes_the_name():
+    assert content_disposition('a%41"b\\c;\r\n.jpg') == (
+        'attachment; filename="a_41_b_c;__.jpg"; filename*=UTF-8\'\'a%2541%22b%5Cc%3B%0D%0A.jpg')
+    assert content_disposition(display_name('x\udcff.jpg')).endswith("filename*=UTF-8''x%EF%BF%BD.jpg")

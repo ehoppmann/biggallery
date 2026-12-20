@@ -1,3 +1,5 @@
+import unicodedata
+
 import pytest
 
 from tools.fixturelib import labelled
@@ -32,6 +34,7 @@ def big_images(tmp_path):
     root.mkdir()
     for n in (1, 2):
         labelled(n, (3000, 2000)).jpegsave(str(root / f'big_{n}.jpg'), Q=80)
+    labelled(3, (300, 200)).pngsave(str(root / 'été 3.png'))  # PNG bytes, non-ASCII name
     return root
 
 
@@ -140,9 +143,13 @@ def test_resizing_refits_at_fit_and_keeps_the_zoom_within_the_pane(page, live_se
 
 def test_the_name_in_the_header_downloads_the_original(page, live_server, big_images):
     open_viewer(page, live_server, big_images)
-    with page.expect_download() as info:
-        page.click('#status a')
-    download = info.value
-    assert download.suggested_filename == 'big_1.jpg'
-    with open(download.path(), 'rb') as fp:
-        assert fp.read() == (big_images / 'big_1.jpg').read_bytes()
+    for name, steps in (('big_1.jpg', 0), ('été 3.png', 2)):
+        for _ in range(steps):
+            page.keyboard.press('ArrowRight')
+        page.wait_for_function(f'window.__bg.viewer.img.alt === {name!r}')
+        with page.expect_download() as info:
+            page.click('#status a')
+        download = info.value
+        assert unicodedata.normalize('NFC', download.suggested_filename) == name
+        with open(download.path(), 'rb') as fp:
+            assert fp.read() == (big_images / name).read_bytes()

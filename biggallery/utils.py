@@ -1,4 +1,4 @@
-"""Generic helpers: natural sort keys, content hashes, byte-size parsing."""
+"""Generic helpers: natural sort keys, content hashes, byte-size parsing, HTTP download names."""
 import bisect
 import errno
 import hashlib
@@ -6,6 +6,7 @@ import re
 import socket
 import struct
 import unicodedata
+import urllib.parse
 
 _DIGITS = re.compile(r'[0-9]+')
 _SIZE = re.compile(r'^\s*(\d+(?:\.\d+)?)\s*([KMGT]?)i?B?\s*$', re.IGNORECASE)
@@ -52,6 +53,21 @@ def parse_size(text):
     if not match:
         raise ValueError(f'not a size: {text!r}')
     return int(float(match.group(1)) * _SIZE_UNITS[match.group(2).upper()])
+
+
+def content_disposition(name):
+    """Return a ``Content-Disposition`` value asking the browser to save a download as ``name`` (RFC 6266).
+
+    The exact name goes in ``filename*`` (UTF-8, percent-encoded); ``filename`` carries an ASCII fallback with
+    quotes, backslashes, percent signs and control characters replaced.
+
+    :param str name: file name (must be encodable as UTF-8)
+    :return: header value
+    :rtype: str
+    """
+    fallback = ''.join(ch if ' ' <= ch <= '~' and ch not in '"\\%' else '_' for ch in name)
+    encoded = urllib.parse.quote(name, safe='')
+    return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
 def center_out_sorted(values, center):
