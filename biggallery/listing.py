@@ -2,7 +2,6 @@
 import asyncio
 import collections
 import json
-import os
 
 from biggallery import vfs
 from biggallery.config import LISTING_MEMORY_BYTES
@@ -206,8 +205,9 @@ class ListingService:
             raise LookupError('not an openable container')
         return self.register(listing.child_location(index))
 
-    async def get_preview(self, loc_id):
-        """Return a listing for drawing a container tile: cached if its directory or archive is unchanged.
+    async def get_validated(self, loc_id):
+        """Return the listing of ``loc_id``, reusing a cached one (from memory or the cache database) only if one
+        stat shows its directory or archive unchanged, else scanning it.
 
         :param str loc_id: a registered location id
         :rtype: Listing
@@ -216,29 +216,11 @@ class ListingService:
         if listing is None and self._store is not None and loc_id not in self._scans:
             listing = await self._load(loc_id)
         if listing is not None and listing.validator is not None:
-            current = await self._ex.run_io(listing.dev, self._validator, listing.loc)
+            loc = listing.loc
+            current = await self._ex.run_io(listing.dev, vfs.stamp, self.root, loc.rel, loc.inner is None)
             if current == listing.validator:
                 return listing
         return await self._start_scan(loc_id)
-
-    async def preview_sources(self, loc_id):
-        """Return the sources of the first four images directly inside a container (its tile's previews).
-
-        :param str loc_id: a registered location id
-        :return: up to four image sources, in listing order
-        :rtype: list
-        """
-        child = await self.get_preview(loc_id)
-        first = child.n_containers
-        return [child.source(self.root, i) for i in range(first, min(len(child), first + 4))]
-
-    def _validator(self, loc):
-        fd = vfs.open_below(self.root, loc.rel, directory=loc.inner is None)
-        try:
-            st = os.fstat(fd)
-        finally:
-            os.close(fd)
-        return (st.st_mtime_ns,) if loc.inner is None else (st.st_size, st.st_mtime_ns)
 
     def item_source(self, loc_id, gen, index):
         """Return the source of image ``index`` in listing ``loc_id`` at generation ``gen``.

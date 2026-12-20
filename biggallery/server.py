@@ -18,6 +18,7 @@ from biggallery import vfs
 from biggallery.executors import DeviceDown, Executors
 from biggallery.listing import ListingService, StaleListing
 from biggallery.pool import WorkerPool
+from biggallery.previews import PreviewService
 from biggallery.scheduler import Scheduler
 from biggallery.session import Session
 from biggallery.tiles import TileStore
@@ -126,8 +127,9 @@ class Components:
         self.listings = ListingService(settings.root, self.executors, os.stat(settings.root).st_dev, self.notify,
                                        cache=self.cache, pinned=self.listings_in_use)
         self.tiles = TileStore(self.cache)
+        self.previews = PreviewService(settings.root, self.executors, self.listings, self.cache)
         self.scheduler = Scheduler(settings.root, self.tiles, self.pool, self.executors, settings.workers,
-                                   listings=self.listings)
+                                   previews=self.previews)
         self.lag = LagProbe()
 
     async def start(self):

@@ -5,7 +5,8 @@ them into transactions (a failed batch is retried with backoff); SQLite's lockin
 serialises writers across instances. Use times live in a small ``access`` table so that touching an entry never
 rewrites its data. Least-recently-used tiles and listings are evicted when the database outgrows its cap, and
 the freed pages are returned to the filesystem (incremental auto-vacuum). Keys are stored as bytes
-(UTF-8 with surrogate escapes), so file names that are not valid UTF-8 work too.
+(UTF-8 with surrogate escapes), so file names that are not valid UTF-8 work too. The listings table also holds the
+preview choices of archives, under keys starting with :data:`biggallery.previews.PREVIEW_KEY_PREFIX`.
 """
 import json
 import logging
@@ -237,9 +238,9 @@ class Cache:
         self._queue.put(('touch', KIND_LISTING, [loc_id]))
 
     def put_listing(self, loc_id, payload):
-        """Store a listing payload.
+        """Store a listing payload (or an archive's preview choice, under a ``preview/`` key).
 
-        :param str loc_id: location id
+        :param str loc_id: location id, or another key of the listings table
         :param dict payload: JSON-serialisable data (lone surrogates survive via ASCII escapes)
         """
         self._queue.put(('listing', loc_id, json.dumps(payload).encode()))

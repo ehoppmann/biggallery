@@ -10,10 +10,11 @@ Cold JPEGs wanted above EXIF_MAX_TIER first get a *preview* tile at EXIF_MAX_TIE
 fast job that reads only the embedded EXIF preview; preview jobs dispatch before full decodes, so a screen of
 cold camera images is covered within a fraction of a second while the full-quality tiles follow.
 
-Folders and archives in the window get their tile's *children*: the first four images directly inside, sent
-one tier below the target with ``sub`` 1-4, then a count record once every child has been sent or has failed.
-At most PREVIEW_SCANS container lookups run at once, each given up after IO_STUCK_AFTER_S so a hung share
-cannot hold the slots.
+Folders and archives in the window get their tile's *children*: the images
+:class:`biggallery.previews.PreviewService` chooses for it, sent one tier below the target with ``sub`` 1-4, then a
+count record once every child has been sent or has failed. At most PREVIEW_SCANS container lookups are awaited at
+once, each given up after IO_STUCK_AFTER_S so a hung share cannot hold the slots (the lookup itself goes on while
+its tile is still wanted, so the next request finds its result).
 """
 import asyncio
 import contextlib
@@ -99,16 +100,16 @@ class Scheduler:
     :param pool: :class:`biggallery.pool.WorkerPool`
     :param executors: :class:`biggallery.executors.Executors`
     :param int pool_size: number of workers (bounds queued and in-flight jobs)
-    :param listings: :class:`biggallery.listing.ListingService` (container previews)
+    :param previews: :class:`biggallery.previews.PreviewService` (container tiles)
     """
 
-    def __init__(self, root, tiles, pool, executors, pool_size, listings):
+    def __init__(self, root, tiles, pool, executors, pool_size, previews):
         self._root = root
         self._tiles = tiles
         self._pool = pool
         self._ex = executors
         self._pool_size = pool_size
-        self._listings = listings
+        self._previewer = previews
         self.sessions = []
         self._jobs = {}
         self._queue = []
@@ -195,8 +196,7 @@ class Scheduler:
         listing, stream = want.listing, want.stream
         for index in indices:
             if not listing.is_image(index):
-                loc_id = self._listings.register(listing.child_location(index))
-                self._previews.append((session, stream, index, loc_id))
+                self._previews.append((session, stream, index, listing.child_location(index), listing.dev))
         indices = [i for i in indices if listing.is_image(i)]
         if not indices:
             return
@@ -249,16 +249,17 @@ class Scheduler:
             self._previews_running += 1
             asyncio.ensure_future(self._preview(*item))
 
-    async def _preview(self, session, stream, index, loc_id):
+    async def _preview(self, session, stream, index, loc, dev):
+        lookup = asyncio.ensure_future(self._previewer.sources(loc, dev, lambda: session.wants(stream, index)))
+        lookup.add_done_callback(lambda f: f.cancelled() or f.exception())
         try:
-            lookup = asyncio.ensure_future(self._listings.preview_sources(loc_id))
             sources = await asyncio.wait_for(asyncio.shield(lookup), IO_STUCK_AFTER_S)
         except (asyncio.TimeoutError, DeviceDown):
             sources = None
         except (OSError, vfs.SourceError):
             sources = []
         except Exception:  # noqa: BLE001 - a failed preview must not stall the loop; it shows an empty folder
-            log.exception(f'preview of {loc_id} failed')
+            log.exception(f'preview of {loc} failed')
             sources = []
         try:
             if sources is None or not session.wants(stream, index):
@@ -266,7 +267,7 @@ class Scheduler:
                 return
             await self._gather_children(session, stream, index, sources)
         except Exception:  # noqa: BLE001 - release so a later want asks again
-            log.exception(f'preview of {loc_id} failed')
+            log.exception(f'preview of {loc} failed')
             session.release(stream, index)
         finally:
             self._previews_running -= 1

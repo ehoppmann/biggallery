@@ -223,6 +223,26 @@ def scan_dir(root, rel, progress=None):
         os.close(fd)
 
 
+def stamp(root, rel, directory):
+    """Return what changes when a directory's entries or a file's contents change, without following symlinks.
+
+    :param str root: canonical root
+    :param tuple rel: path below the root
+    :param bool directory: whether ``rel`` names a directory (else a file, e.g. an archive)
+    :return: ``(mtime_ns,)`` for a directory, ``(size, mtime_ns)`` for a file, or None if it cannot be opened
+    :rtype: tuple | None
+    """
+    try:
+        fd = open_below(root, rel, directory=directory)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+    finally:
+        os.close(fd)
+    return (st.st_mtime_ns,) if directory else (st.st_size, st.st_mtime_ns)
+
+
 def validator_of(src):
     """Return the validator a tile made from ``src`` now is stored with.
 

@@ -10,6 +10,7 @@ from biggallery import protocol, thumbs, vfs
 from biggallery.executors import Executors
 from biggallery.jobs import ThumbJob, ThumbResult
 from biggallery.listing import ListingService
+from biggallery.previews import PreviewService
 from conftest import ORIGIN, TEST_PORT, decode_frame
 from tools.fixturelib import labelled
 
@@ -123,7 +124,7 @@ def test_container_previews_over_the_websocket(tree, client_for):
                 elif sub:
                     children[(names[index], sub)] = (kind, tier)
             ws.send_text(json.dumps({'t': 'ack', 'bytes': len(frame)}))
-    assert counts == {'albums': 1, 'comic.cbz': 0, 'flat.zip': 4, 'odd.zip': 3}
+    assert counts == {'albums': 4, 'comic.cbz': 4, 'flat.zip': 4, 'odd.zip': 3}
     assert children[('flat.zip', 1)] == (0, 32)
     assert sorted(kind for (name, _), (kind, _) in children.items() if name == 'odd.zip') == [0, 1, 1]
 
@@ -146,11 +147,11 @@ def test_preview_listing_rescans_when_the_folder_changes(tmp_path):
         svc = ListingService(vfs.canonical_root(str(root)), Executors(), 1, lambda *a: None)
         top = await svc.get(svc.root_id)
         sub = svc.child(svc.root_id, top.gen, 0)
-        first = await svc.get_preview(sub)
-        again = await svc.get_preview(sub)
+        first = await svc.get_validated(sub)
+        again = await svc.get_validated(sub)
         await asyncio.sleep(0.05)
         shutil.copy(root / 'sub' / 'b.jpg', root / 'sub' / 'a.jpg')
-        changed = await svc.get_preview(sub)
+        changed = await svc.get_validated(sub)
         return first, again, changed
     first, again, changed = asyncio.run(scenario())
     assert again is first and changed.names == ['a.jpg', 'b.jpg']
@@ -195,9 +196,10 @@ def test_viewed_listing_is_not_evicted_by_previews(tmp_path):
         pinned = set()
         svc = ListingService(vfs.canonical_root(str(root)), Executors(), 1, lambda *a: None,
                              pinned=lambda: pinned, memory_bytes=200_000)
+        previews = PreviewService(svc.root, Executors(), svc)
         top = await svc.get(svc.root_id)
         pinned.add(top.loc_id)
         for d in range(12):
-            await svc.preview_sources(svc.child(svc.root_id, top.gen, d))
+            await previews.sources(top.child_location(d), top.dev, lambda: True)
         return svc.peek(top.loc_id)
     assert asyncio.run(scenario()) is not None
