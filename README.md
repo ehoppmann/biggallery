@@ -1,20 +1,21 @@
 # biggallery
 
-biggallery is a local web-based photo browser for large directories, including single folders with 100,000 or more images.
+biggallery is a local web-based image gallery and photo browser for macOS, built for very large directories—including single folders with 100,000 or more images—as well as ZIP and CBZ archives.
 
-It serves a folder list on the left and a zoomable thumbnail grid on the right and listens on `127.0.0.1` only. Cache and config live in stay in standard OS locations, the locations you are browsing are not written to.
+It serves a folder list on the left and a zoomable WebGL2 thumbnail grid on the right, listens on `127.0.0.1` only, and works over local disks or NAS/SMB network shares. Cache and config stay in standard OS locations; the directories you browse are never written to.
 
 
 ## AI Notice
-This is shared since it may be a useful utility, but is not intended to represent the quality of my profressional work: this was vibe coded with LLMs, which would not meet my professional standards. For a more important project, while my work style may involve LLM assistance, work is usually a mix of hand crafted critical / inner loop code and LLM code for less important bits, and ultimately every line is carefully reviewed and edited by me before any commits occur.
+
+This is shared since it may be a useful utility, but is not intended to represent the quality of my professional work: this was vibe coded with LLMs, which would not meet my professional standards. For a more important project, while my work style may involve LLM assistance, work is usually a mix of hand crafted critical / inner loop code and LLM code for less important bits, and ultimately every line is carefully reviewed and edited by me before any commits occur.
 
 ## Features
 
-- Read-only browsing of local directories and network shares
+- Read-only image viewer for local directories and NAS/SMB network shares
 - Zoomable thumbnail grid, from fitting an entire folder on screen up to 256 px cells
 - Full-size image viewer with zoom, pan, keyboard navigation, and original file download
 - Folder and archive tiles with up to four preview images
-- Virtual folder browsing inside ZIP and CBZ archives
+- Virtual folder browsing inside ZIP and CBZ comic/image archives
 - Shared SQLite thumbnail and directory cache with a configurable size limit
 - On-demand thumbnail generation scoped to the viewport and look-ahead window
 
