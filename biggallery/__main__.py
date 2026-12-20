@@ -7,64 +7,86 @@ os.environ.setdefault('VIPS_CONCURRENCY', '1')
 
 import uvicorn  # noqa: E402
 
-from biggallery import prefs, vfs  # noqa: E402
+from biggallery import configfile, vfs  # noqa: E402
 from biggallery.config import DEFAULT_CACHE_MAX, DEFAULT_LOOKAHEAD_SCREENS, DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
 from biggallery.utils import bind_free_port, parse_size  # noqa: E402
 
-PREFS_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
+CONFIG_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
 
 
-def _cache_max(ap, given, prefs_path):
-    if given is not None:
+def _non_negative(kind):
+    def parse(text):
         try:
-            value = parse_size(given)
+            value = kind(text)
         except ValueError:
-            ap.error(f'--cache-max: not a size: {given!r}')
-        try:
-            prefs.save(prefs_path, {'cache_max': given.strip()})
-        except (OSError, prefs.PrefsError) as exc:
-            print(f'biggallery: warning: --cache-max not saved for later runs: {exc}', file=sys.stderr)
+            raise ValueError(f'not a number: {text!r}') from None
+        if value < 0:
+            raise ValueError(f'must not be negative: {text!r}')
         return value
-    try:
-        saved = prefs.load(prefs_path).get('cache_max')
-    except prefs.PrefsError as exc:
-        ap.error(str(exc))
-    if saved is None:
-        return DEFAULT_CACHE_MAX
-    try:
-        return parse_size(str(saved))  # text, or a list or mapping written by hand
-    except ValueError:
-        ap.error(f'{prefs_path}: cache_max: not a size: {saved!r}')
+    return parse
 
 
-def settings_from_args(argv, prefs_path):
-    """Resolve the settings from the command line and the saved preferences.
+# Every option can also be set in the config file under its name with underscores (``cache_max: 20G``); a value
+# given on the command line wins, and the built-in default applies to whatever neither sets. The key is also the
+# Settings field. config.yaml.example and README.md document every option (a test keeps them in step).
+OPTIONS = (
+    ('--cache-max', parse_size, DEFAULT_CACHE_MAX, 'thumbnail cache cap, e.g. 20G (default 20G)'),
+    ('--lookahead-screens', _non_negative(float), DEFAULT_LOOKAHEAD_SCREENS,
+     'screens of thumbnails prepared above and below the viewport (default 1)'),
+)
 
-    A ``--cache-max`` given on the command line is saved to the preferences file and used by later runs that do not
-    pass one.
+
+def option_key(flag):
+    """Return the config-file key (and Settings field) of a command-line option.
+
+    :param str flag: e.g. ``--cache-max``
+    :return: e.g. ``cache_max``
+    :rtype: str
+    """
+    return flag[2:].replace('-', '_')
+
+
+def settings_from_args(argv, config_path):
+    """Resolve the settings from the command line, then the config file, then the built-in defaults.
 
     :param list argv: arguments (``None`` for ``sys.argv[1:]``)
-    :param str prefs_path: preferences file
+    :param str config_path: config file (it need not exist)
     :return: the settings
     :rtype: Settings
     """
-    ap = argparse.ArgumentParser(prog='biggallery', description='Browse a folder tree of images in the browser.')
+    ap = argparse.ArgumentParser(prog='biggallery', description='Browse a folder tree of images in the browser.',
+                                 epilog=f'Every option can also be set in {config_path} (see config.yaml.example).')
     ap.add_argument('path', nargs='?', default='.', help='root folder (default: current directory)')
-    ap.add_argument('--cache-max', help='thumbnail cache cap, e.g. 20G; saved for later runs '
-                                        f'(default: the saved value, else {DEFAULT_CACHE_MAX // 1024 ** 3}G)')
-    ap.add_argument('--lookahead-screens', type=float, default=DEFAULT_LOOKAHEAD_SCREENS,
-                    help='screens of thumbnails prepared above and below the viewport (default 1)')
+    for flag, _, _, help_text in OPTIONS:
+        ap.add_argument(flag, help=help_text)
     args = ap.parse_args(argv)
-    if args.lookahead_screens < 0:
-        ap.error('--lookahead-screens must be >= 0')
+    try:
+        config = configfile.load(config_path)
+    except configfile.ConfigError as exc:
+        ap.error(str(exc))
+    known = [option_key(flag) for flag, *_ in OPTIONS]
+    unknown = sorted(set(config) - set(known))
+    if unknown:
+        ap.error(f'{config_path}: unknown settings {", ".join(unknown)} (known: {", ".join(known)})')
+    values = {}
+    for flag, parse, default, _ in OPTIONS:
+        key = option_key(flag)
+        given = getattr(args, key)
+        source, text = (flag, given) if given is not None else (f'{config_path}: {key}', config.get(key))
+        if text is None:
+            values[key] = default
+            continue
+        try:
+            values[key] = parse(str(text))  # str(): a hand-written list or mapping fails as text
+        except ValueError as exc:
+            ap.error(f'{source}: {exc}')
     try:
         root = vfs.canonical_root(args.path)
     except OSError as exc:
         ap.error(f'cannot open {args.path}: {exc.strerror}')
     cache_dir = os.path.join(os.path.expanduser('~/Library/Caches'), 'biggallery')
-    return Settings(root=root, cache_dir=cache_dir, cache_max=_cache_max(ap, args.cache_max, prefs_path),
-                    lookahead_screens=args.lookahead_screens)
+    return Settings(root=root, cache_dir=cache_dir, **values)
 
 
 def main(argv=None):
@@ -74,7 +96,7 @@ def main(argv=None):
     :return: exit status
     :rtype: int
     """
-    settings = settings_from_args(argv, PREFS_PATH)
+    settings = settings_from_args(argv, CONFIG_PATH)
     sock = bind_free_port(DEFAULT_PORT)
     port = sock.getsockname()[1]
     app = create_app(settings, port)

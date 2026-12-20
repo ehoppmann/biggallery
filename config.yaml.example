@@ -1,0 +1,13 @@
+# biggallery configuration.
+#
+# Copy this file to ~/Library/Preferences/biggallery/config.yaml and uncomment the settings you want.
+# Every command-line option can be set here under its name with underscores instead of dashes (--cache-max is
+# cache_max). An option given on the command line wins over this file; anything set in neither place gets the
+# default shown below.
+
+# Thumbnail cache cap. Sizes take K, M, G or T (binary: 1G = 1024^3 bytes). The cache is one SQLite file in
+# ~/Library/Caches/biggallery, shared by every instance; least-recently-used entries are evicted.
+# cache_max: 20G
+
+# Screens of thumbnails prepared above and below the view; nothing further away is ever generated.
+# lookahead_screens: 1

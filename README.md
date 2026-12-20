@@ -24,18 +24,24 @@ make browsers    # Playwright's Chromium and Firefox (only needed for the e2e an
 ## Use
 
 ```sh
-./venv/bin/python -m biggallery [PATH] [--cache-max 20G] [--lookahead-screens 1]
+./venv/bin/python -m biggallery [PATH] [--cache-max SIZE] [--lookahead-screens N]
 ```
 
 - `PATH` is the root (default: the current directory); you cannot navigate above it.
 - The server listens on `127.0.0.1` only, picks a free port starting at 8765 and prints the URL.
-- `--cache-max` caps the thumbnail cache (default 20 GiB). A value you pass is saved to
-  `~/Library/Preferences/biggallery/config.yaml` (`cache_max: 20G`) and used by later runs that pass none. The
-  cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries
-  are evicted (use times are recorded at most once an hour) down to 90% of the cap. If the file cannot be read,
-  biggallery stops with an error naming it: fix or delete it.
-- `--lookahead-screens` is how many screens of thumbnails above and below the view are prepared; nothing
-  further away is ever generated.
+
+Options (each can also be set in the config file, below):
+
+| Option | Config key | Default | Meaning |
+|---|---|---|---|
+| `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (K/M/G/T, binary). The cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted (use times are recorded at most once an hour) down to 90% of the cap |
+| `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the view; nothing further away is ever generated |
+
+**Config file.** Settings you want every time go in `~/Library/Preferences/biggallery/config.yaml`; copy
+[`config.yaml.example`](config.yaml.example), which lists every option with its default, and uncomment what you
+need. Keys are the option names with underscores (`--cache-max` is `cache_max`). An option given on the command
+line wins over the file for that run, and biggallery never writes the file. If it cannot be read, or holds an
+unknown key or a bad value, biggallery stops with an error naming it.
 
 In the browser (pinches work in Chrome and Firefox; Ctrl/Cmd + scroll wheel does the same):
 

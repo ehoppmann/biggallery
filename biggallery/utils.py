@@ -1,13 +1,10 @@
-"""Generic helpers: natural sort keys, content hashes, byte-size parsing, atomic file writes."""
+"""Generic helpers: natural sort keys, content hashes, byte-size parsing."""
 import bisect
-import contextlib
 import errno
 import hashlib
-import os
 import re
 import socket
 import struct
-import tempfile
 import unicodedata
 
 _DIGITS = re.compile(r'[0-9]+')
@@ -120,30 +117,6 @@ def bind_free_port(preferred, attempts=50):
         sock.listen(128)
         return sock
     raise OSError(errno.EADDRINUSE, f'no free port in {preferred}-{preferred + attempts - 1}')
-
-
-def write_atomic(path, data):
-    """Replace the file at ``path`` with ``data`` in one step, creating its directory if needed.
-
-    The data goes to a uniquely named temporary file next to ``path`` first, so concurrent writers never see or
-    leave a partial file. A symlink at ``path`` is followed (its target is replaced); the new file is readable by
-    its owner only.
-
-    :param str path: destination file
-    :param bytes data: new contents
-    """
-    path = os.path.realpath(path)
-    directory = os.path.dirname(path)
-    os.makedirs(directory, exist_ok=True)
-    fd, tmp = tempfile.mkstemp(dir=directory, prefix='.tmp-')
-    try:
-        with os.fdopen(fd, 'wb') as fp:
-            fp.write(data)
-        os.replace(tmp, path)
-    except BaseException:
-        with contextlib.suppress(OSError):
-            os.unlink(tmp)
-        raise
 
 
 _SOF_MARKERS = frozenset({0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF})
