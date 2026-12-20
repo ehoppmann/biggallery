@@ -16,7 +16,7 @@ from biggallery import protocol, vfs
 from biggallery.config import CREDIT_BYTES, DECODE_SPLIT, FRAME_MAX_BYTES, READY_BUFFER_BYTES, TIERS, VALIDATE_BATCH
 from biggallery.executors import DeviceDown
 from biggallery.tiles import FMT_COUNT, FMT_ERROR, FMT_INVALIDATE, INVALIDATE_RECORD, to_rgba
-from biggallery.utils import bitmap_indices, center_out_sorted
+from biggallery.utils import bitmap_indices, forward_from
 
 log = logging.getLogger(__name__)
 _MAX_RECORDS = 65535
@@ -31,7 +31,6 @@ class Want(NamedTuple):
     listing: object
     visible: tuple
     window: tuple
-    center: int
     seq: int
 
 
@@ -127,10 +126,9 @@ class Session:
         else:
             self._queued = {i for i in self._queued if window[0] <= i < window[1]}
             self._drop_ready(lambda index: not window[0] <= index < window[1])
-        center = (visible[0] + visible[1]) // 2
-        self.want = Want(want_id, stream, listing, visible, window, center, seq)
+        self.want = Want(want_id, stream, listing, visible, window, seq)
         candidates = bitmap_indices(missing, win[0], window[0], window[1])
-        self._order = (i for i in center_out_sorted(candidates, center) if self._needs(i))
+        self._order = (i for i in forward_from(candidates, visible[0]) if self._needs(i))
         self.fresh = True
         self._on_room()
         return True
@@ -153,7 +151,7 @@ class Session:
         return not self.closed and self.want is not None and self._ready_bytes < READY_BUFFER_BYTES
 
     def next_misses(self, k):
-        """Take up to ``k`` item indices that the client is missing, closest to the viewport first.
+        """Take up to ``k`` item indices that the client is missing, in the order of :meth:`rank`.
 
         :param int k: maximum number of indices
         :return: indices; each is marked queued until offered or released
@@ -180,7 +178,11 @@ class Session:
                 and want.window[0] <= index < want.window[1])
 
     def rank(self, index):
-        """Return ``(not visible, distance from the view centre)`` for prioritising work on ``index``.
+        """Return ``(not visible, position in the sweep)`` for prioritising work on ``index``.
+
+        Work moves only forward through the listing, so a folder's files (or an archive's members, when it was
+        written in listing order) are read in one direction, which suits disks with slow seeks: from the top-left
+        visible item to the end of the window, then on from the window's start up to the view.
 
         :param int index: item index
         :rtype: tuple
@@ -188,7 +190,8 @@ class Session:
         want = self.want
         if want is None:
             return 1, 1 << 62
-        return not want.visible[0] <= index < want.visible[1], abs(index - want.center)
+        offset = index - want.visible[0]
+        return not want.visible[0] <= index < want.visible[1], offset if offset >= 0 else offset + len(want.listing)
 
     def offer(self, stream, index, record, tier=None, sub=0):
         """Queue a tile (or cached error, or a container's preview count) for sending if it is still wanted.

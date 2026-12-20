@@ -68,7 +68,10 @@ symlinks are never shown or followed.
   come from the instance index, and per-item tiles live in one texture array (tiers 8-512 px) with a small
   data texture saying which slot holds each item's best tile. Scrolling only changes uniforms.
 - **Thumbnails:** generated on demand, visible first, in worker processes (pyvips, one decode per image for all
-  smaller tiers). Camera JPEGs first show their embedded EXIF preview, then the full-quality tile.
+  smaller tiers). Work moves only forward: from the top-left of the view through the look-ahead below, then the
+  look-ahead above, so the workers read neighbouring files and a hard disk (or an archive stored in name order)
+  is read in one direction. Visible camera JPEGs first show their embedded EXIF preview, then the full-quality
+  tile; the look-ahead skips that extra read.
 - **Transport:** one WebSocket carries raw RGBA tiles in batched frames with credit-based flow control, so a
   scroll never waits behind stale data; the browser never decodes thumbnails.
 - **Cache:** SQLite (WAL) on local disk, with listings persisted so a 100k folder on a network share reopens

@@ -135,7 +135,7 @@ class OnePermitPerDevice:
         return fn(*args)
 
 
-def test_dispatch_is_nearest_first_after_the_view_moves():
+def test_dispatch_follows_the_moved_view_forward_from_its_top_left():
     async def scenario():
         pool, ex = FakePool(), OnePermitPerDevice()
         sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=1, previews=None)
@@ -144,10 +144,11 @@ def test_dispatch_is_nearest_first_after_the_view_moves():
         assert want(s, 1, 64, (0, 200), (0, 400))
         await sched._pull()
         queued = sorted(int(j.source.rel[-1].split('.')[0]) for j in sched._queue)
+        assert queued == list(range(256))
         assert want(s, 2, 64, (200, 400), (0, 400))
         sched._dispatch()
         await asyncio.sleep(0.05)
-        assert pool.started and int(pool.started[0].split('.')[0]) == queued[-1]
+        assert pool.started and int(pool.started[0].split('.')[0]) == 200
     asyncio.run(scenario())
 
 
@@ -412,3 +413,113 @@ def test_split_decoding_keeps_each_payload_on_its_record():
     for index, kind, w, h, data in records:
         assert kind == (1 if index % 3 == 0 else 0)
         assert data == (b'' if index % 3 == 0 else bytes([index] * 4))
+
+
+class RecordingPool:
+    """Records the order jobs start in; returns a tile at the job's tier."""
+
+    def __init__(self):
+        self.started = []
+
+    async def run(self, job):
+        self.started.append((vfs.source_name(job.source), job.exif_only))
+        await asyncio.sleep(0.005)
+        return ThumbResult((1, 1), [Tile(job.max_tier, 4, 4, b'\0' * 64, FMT_RAW, b'\0' * 64)])
+
+
+class AllPermits(OnePermitPerDevice):
+    def try_acquire(self, dev):
+        return lambda: None
+
+
+async def run_until(sched, pool, count, timeout=5.0):
+    sched.start()
+    sched.wake()
+    deadline = asyncio.get_running_loop().time() + timeout
+    while len(pool.started) < count and asyncio.get_running_loop().time() < deadline:
+        await asyncio.sleep(0.01)
+    await sched.stop()
+
+
+def test_jobs_start_in_one_forward_sweep_from_the_view_top_left():
+    async def scenario():
+        pool, ex = RecordingPool(), AllPermits()
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4, previews=None)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 64, (100, 200), (50, 300))
+        await run_until(sched, pool, 250)
+        return [int(name.split('.')[0]) for name, _ in pool.started]
+    started = asyncio.run(scenario())
+    # Forward from the first visible item to the end of the window, then on from the window's start.
+    assert started == list(range(100, 300)) + list(range(50, 100))
+
+
+def test_archive_members_are_read_forward_through_the_file(tmp_path):
+    import zipfile
+    names = [f'p{i:03d}.jpg' for i in range(120)]
+    with zipfile.ZipFile(tmp_path / 'a.zip', 'w') as z:
+        for name in names:
+            z.writestr(name, b'x' * 100)
+    tree = vfs.zip_tree(str(tmp_path), ('a.zip',))
+    listing = Listing('Z', vfs.Location(('a.zip',), ()), tree.dev, tree.folder(()), [])
+
+    class ZipListings:
+        def peek(self, loc_id):
+            return listing
+
+    async def scenario():
+        pool, ex = RecordingPool(), AllPermits()
+        sched = Scheduler(str(tmp_path), MemoryStore(), pool, ex, pool_size=4, previews=None)
+
+        async def send_bytes(b):
+            pass
+        s = Session(ZipListings(), None, ex, send_bytes, None, 1.0, lambda: None)
+        sched.register(s)
+        assert s.on_want({'id': 1, 'loc': 'Z', 'gen': listing.gen, 'tier': 64, 'cols': 8, 'visible': [40, 80],
+                          'window': [0, 120], 'missing': missing(120), 'seq': 0})
+        await run_until(sched, pool, 120)
+        return [name for name, _ in pool.started]
+    started = asyncio.run(scenario())
+    assert started == names[40:] + names[:40]
+    offsets = [tree.members[name].offset for name in started]
+    assert offsets[:80] == sorted(offsets[:80]) and offsets[80:] == sorted(offsets[80:])
+
+
+def by_kind(started):
+    previews = [int(name.split('.')[0]) for name, exif_only in started if exif_only]
+    return previews, [int(name.split('.')[0]) for name, exif_only in started if not exif_only]
+
+
+def test_look_ahead_previews_do_not_make_a_second_pass():
+    async def scenario():
+        pool, ex = RecordingPool(), AllPermits()
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4, previews=None)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 128, (16, 24), (8, 32))  # one visible row, one row of look-ahead on each side
+        await run_until(sched, pool, 8 + 24)
+        await asyncio.sleep(0.1)
+        return pool.started
+    started = asyncio.run(scenario())
+    previews, full = by_kind(started)
+    assert previews == list(range(16, 24)) and [k for _, k in started[:8]] == [True] * 8
+    assert full == list(range(16, 32)) + list(range(8, 16))
+
+
+def test_look_ahead_that_becomes_visible_first_gets_its_previews():
+    async def scenario():
+        pool, ex = RecordingPool(), AllPermits()
+        sched = Scheduler('/r', MemoryStore(), pool, ex, pool_size=4, previews=None)
+        s = make_session(ex, [])
+        sched.register(s)
+        assert want(s, 1, 128, (16, 24), (8, 32))
+        await sched._pull()  # queued, nothing started yet
+        assert want(s, 2, 128, (24, 32), (16, 40))  # scrolled one row down
+        await run_until(sched, pool, 8 + 24)
+        await asyncio.sleep(0.1)
+        return pool.started
+    started = asyncio.run(scenario())
+    previews, full = by_kind(started)
+    assert previews == list(range(24, 32)) and [k for _, k in started[:8]] == [True] * 8
+    assert full == list(range(24, 40)) + list(range(16, 24))

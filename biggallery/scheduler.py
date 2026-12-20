@@ -2,13 +2,16 @@
 
 Work is pulled lazily: a session is asked for more indices only while its ready buffer has room and the job
 queue (including container previews waiting to start) is below its bound, so a want covering 100k items costs
-nothing until the items are needed. Jobs are dispatched nearest-to-the-current-view first (the view may have
-moved since a job was queued), and only when the source's device grants a permit, so a slow or hung share
-never holds up work for other devices.
+nothing until the items are needed. Jobs are dispatched in the order of the current view's forward sweep (see
+:meth:`biggallery.session.Session.rank`; the view may have moved since a job was queued): from the top-left visible
+item forward, so the workers read neighbouring files and a disk reads in one direction. They are dispatched only
+when the source's device grants a permit, so a slow or hung share never holds up work for other devices.
 
 Cold JPEGs wanted above EXIF_MAX_TIER first get a *preview* tile at EXIF_MAX_TIER, from the store or from a
-fast job that reads only the embedded EXIF preview; preview jobs dispatch before full decodes, so a screen of
-cold camera images is covered within a fraction of a second while the full-quality tiles follow.
+fast job that reads only the embedded EXIF preview. For visible images preview jobs dispatch before full decodes,
+so a screen of cold camera images is covered within a fraction of a second while the full-quality tiles follow.
+In the look-ahead they rank after every full decode and are dropped when their image's full job starts, so they
+only run for images that became visible before that: the disk is not swept twice.
 
 Folders and archives in the window get their tile's *children*: the images
 :class:`biggallery.previews.PreviewService` chooses for it, sent one tier below the target with ``sub`` 1-4, then a
@@ -79,7 +82,8 @@ class _Job:
 
     def rank(self):
         hidden, distance = min((w[0].rank(w[2]) for w in self.waiters), default=(True, 1 << 62))
-        return hidden, not self.preview, distance
+        # Visible: quick previews before full decodes. Look-ahead: full decodes first (see the module docstring).
+        return hidden, self.preview == hidden, distance
 
 
 def child_tier(tier):
@@ -300,28 +304,43 @@ class Scheduler:
             if job.live_waiters():
                 ranked.append((*job.rank(), id(job), job))
             else:
-                del self._jobs[job.key]
+                self._forget(job)
         ranked.sort()
         waiting = []
         for entry in ranked:
             job = entry[-1]
+            if not job.waiters:
+                continue  # a preview dropped earlier in this pass, when its full job went out
             if self._inflight >= self._pool_size:
                 waiting.append(job)
                 continue
             try:
                 release = self._ex.try_acquire(job.source.dev)
             except DeviceDown as exc:
-                del self._jobs[job.key]
+                self._forget(job)
                 self._deliver(job, JobError(ERR_IO, str(exc)), healthy=False)
                 continue
             if release is None:
                 waiting.append(job)
                 continue
-            del self._jobs[job.key]
+            self._forget(job)
+            if not job.preview:
+                self._drop_preview(job.key[0])
             self._inflight += 1
             self.dispatched += 1
             asyncio.ensure_future(self._execute(job, release))
         self._queue = waiting
+
+    def _forget(self, job):
+        if self._jobs.get(job.key) is job:
+            del self._jobs[job.key]
+
+    def _drop_preview(self, source_key):
+        # The full decode has started, so a preview still waiting would only make the disk read the file again.
+        preview = self._jobs.get((source_key, 'preview'))
+        if preview is not None:
+            self._forget(preview)
+            preview.waiters = []
 
     async def _execute(self, job, release):
         try:

@@ -106,7 +106,7 @@ def test_session_respects_credits():
                                     'visible': [0, 4], 'window': [0, 4], 'missing': '', 'seq': 0})
         stream = session.want.stream
         indices = session.next_misses(100)
-        assert indices[:4] == [20, 21, 19, 22] and len(indices) == 40
+        assert indices == list(range(40))
         tile = Record(512, 384, FMT_RAW, b'\0' * (512 * 384 * 4))
         for i in indices:
             session.offer(stream, i, tile)

@@ -92,21 +92,16 @@ def content_disposition(name):
     return f'attachment; filename="{fallback}"; filename*=UTF-8\'\'{encoded}'
 
 
-def center_out_sorted(values, center):
-    """Yield the items of a sorted sequence ordered by distance from ``center`` (ties: the larger first).
+def forward_from(values, start):
+    """Yield the items of an ascending sequence from the first one at or after ``start`` to the end, then the ones
+    before it: one pass forward, wrapping around once.
 
     :param list values: ascending numbers
-    :param center: reference value
+    :param start: where to begin
     """
-    right = bisect.bisect_left(values, center)
-    left = right - 1
-    while left >= 0 or right < len(values):
-        if right < len(values) and (left < 0 or values[right] - center <= center - values[left]):
-            yield values[right]
-            right += 1
-        else:
-            yield values[left]
-            left -= 1
+    split = bisect.bisect_left(values, start)
+    yield from values[split:]
+    yield from values[:split]
 
 
 def bitmap_indices(bitmap, start, lo, hi):

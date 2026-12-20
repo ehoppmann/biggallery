@@ -5,7 +5,7 @@ from biggallery import protocol
 from biggallery.session import clamp_window
 from biggallery.thumbs import FMT_RAW, Tile
 from biggallery.tiles import ERROR_RECORD
-from biggallery.utils import bitmap_indices, center_out_sorted
+from biggallery.utils import bitmap_indices, forward_from
 
 
 def test_store_put_lookup_and_persistence(store, cache):
@@ -48,9 +48,10 @@ def test_clamp_window_rows_and_lookahead():
     assert clamp_window(60, 10, (40, 60), 2.0) == (0, 60)
 
 
-def test_center_out_sorted_and_bitmap():
-    assert list(center_out_sorted([0, 1, 2, 3, 4], 2)) == [2, 3, 1, 4, 0]
-    assert list(center_out_sorted([3, 4, 5], 0)) == [3, 4, 5]
+def test_forward_from_and_bitmap():
+    assert list(forward_from([0, 1, 2, 3, 4], 2)) == [2, 3, 4, 0, 1]
+    assert list(forward_from([3, 4, 5], 0)) == [3, 4, 5]
+    assert list(forward_from([3, 4, 5], 9)) == [3, 4, 5]
     assert bitmap_indices(bytes([0b101, 0, 0x80]), 100, 101, 200) == [102, 123]
 
 
