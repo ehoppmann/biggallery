@@ -1,95 +1,127 @@
 # biggallery
 
-A localhost photo browser for very large folders (tested with 100,000 images in one folder). A gdu-style
-drill-down list of folders sits on the left; the right pane is a thumbnail grid you can shrink until the
-whole folder fits on screen, and clicking an image shows it full size. Folders and ZIP/CBZ archives appear as
-folder tiles with up to four previews and open as virtual folders. The photo tree is never written to.
+biggallery is a local web-based photo browser for large directories, including single folders with 100,000 or more images.
 
-A folder tile shows the folder's own images first (natural order); if it has fewer than four, it takes images
-from its subfolders and archives in the order they are listed: a subfolder gives the images directly inside it,
-an archive what its own tile shows (its top-level images, then those in its inner folders, so comics show their
-first pages). At most 16 subfolders and archives are looked into per tile. Archive tiles are remembered across
-runs while the archive is unchanged; folder tiles are worked out once per run and redone when anything they were
-taken from changes.
+It serves a folder list on the left and a zoomable thumbnail grid on the right and listens on `127.0.0.1` only. Cache and config live in stay in standard OS locations, the locations you are browsing are not written to.
 
-## Setup
+
+## AI Notice
+This is shared since it may be a useful utility, but is not intended to represent the quality of my profressional work: this was vibe coded with LLMs, which would not meet my professional standards. For a more important project, while my work style may involve LLM assistance, work is usually a mix of hand crafted critical / inner loop code and LLM code for less important bits, and ultimately every line being is carefully reviewed and edited by me before any commits occur.
+
+## Features
+
+- Read-only browsing of local directories and network shares
+- Zoomable thumbnail grid, from fitting an entire folder on screen up to 256 px cells
+- Full-size image viewer with zoom, pan, keyboard navigation, and original file download
+- Folder and archive tiles with up to four preview images
+- Virtual folder browsing inside ZIP and CBZ archives
+- Shared SQLite thumbnail and directory cache with a configurable size limit
+- On-demand thumbnail generation scoped to the viewport and look-ahead window
+
+## Getting started
 
 Requires macOS and Python 3.12.
 
 ```sh
-make up          # create ./venv and install requirements
-make browsers    # Playwright's Chromium and Firefox (only needed for the e2e and perf suites)
+make up          # create ./venv and install dependencies
+make browsers    # install Chromium and Firefox for Playwright (only needed for e2e and perf tests)
 ```
 
-## Use
+## Usage
 
 ```sh
-./venv/bin/python -m biggallery [PATH] [--cache-max SIZE] [--lookahead-screens N] [--names-from PX]
+./venv/bin/python -m biggallery [PATH] [OPTIONS]
 ```
 
-- `PATH` is the root (default: the current directory); you cannot navigate above it.
-- The server listens on `127.0.0.1` only, picks a free port starting at 8765 and prints the URL.
+`PATH` is the root directory (default: the current directory). Navigation cannot go above `PATH`. The server binds to `127.0.0.1`, picks the first free port starting at `8765`, and prints the URL.
 
-Options (each can also be set in the config file, below):
+### Examples
 
-| Option | Config key | Default | Meaning |
+Browse the current directory:
+
+```sh
+./venv/bin/python -m biggallery
+```
+
+Browse a specific folder:
+
+```sh
+./venv/bin/python -m biggallery ~/Pictures
+```
+
+Set a 50 GiB thumbnail cache limit and show file names only at 160 px cells or larger:
+
+```sh
+./venv/bin/python -m biggallery ~/Pictures --cache-max 50G --names-from 160
+```
+
+Prepare two viewport heights of thumbnails above and below the visible area:
+
+```sh
+./venv/bin/python -m biggallery ~/Pictures --lookahead-screens 2
+```
+
+### Options
+
+| Option | Config key | Default | Description |
 |---|---|---|---|
-| `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (K/M/G/T, binary). The cache is one SQLite file in `~/Library/Caches/biggallery`, shared by every instance; least-recently-used entries are evicted (use times are recorded at most once an hour) down to 90% of the cap |
-| `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the view; nothing further away is ever generated |
-| `--names-from` | `names_from` | `120` | Cell size (CSS px) from which file names are shown under thumbnails; at least 32, and above 256 names never show |
+| `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (`K`, `M`, `G`, or `T`, binary). Least-recently-used entries are evicted down to 90% of the cap; access times are recorded at most once per hour. |
+| `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the visible area. Items outside this window are not generated. |
+| `--names-from` | `names_from` | `120` | Minimum cell size (CSS px) at which file names appear under thumbnails. At least `32`; values above `256` hide names completely. |
 
-**Config file.** Settings you want every time go in `~/Library/Preferences/biggallery/config.yaml`; copy
-[`config.yaml.example`](config.yaml.example), which lists every option with its default, and uncomment what you
-need. Keys are the option names with underscores (`--cache-max` is `cache_max`). An option given on the command
-line wins over the file for that run, and biggallery never writes the file. If it cannot be read, or holds an
-unknown key or a bad value, biggallery stops with an error naming it.
+### Configuration file
 
-In the browser (pinches work in Chrome and Firefox; Ctrl/Cmd + scroll wheel does the same):
+Defaults you want on every run can go in `~/Library/Preferences/biggallery/config.yaml`. Copy [`config.yaml.example`](config.yaml.example) and uncomment the keys you want to override.
+
+Config keys match CLI flags with underscores instead of hyphens (`--cache-max` becomes `cache_max`). Command-line flags override the file for that run, and biggallery never writes to it. Unreadable files, unknown keys, or invalid values cause startup to fail with an error naming the source.
+
+The cache is stored in a single SQLite file under `~/Library/Caches/biggallery` and shared across instances.
+
+## Controls
+
+Pinch gestures work in Chrome and Firefox; `Ctrl`/`Cmd` + scroll wheel does the same.
 
 | Action | Effect |
 |---|---|
-| Size slider, or pinch over the grid | From "whole folder on screen" up to 256 px cells; names show from 120 px (`--names-from`). A pinch keeps the thumbnail under your fingers at the same height |
-| Click a folder/archive (grid or left list), `..`, or a breadcrumb | Navigate |
-| Click an image | Full-size viewer in the right pane (large images are scaled down to fit) |
-| Click the file name at the top right (viewer) | Download the original file under its own name |
-| Pinch in the viewer | Zoom about your fingers, up to 4 screen pixels per image pixel; while zoomed, two-finger scroll or drag pans |
-| Double-click in the viewer | Toggle fit and 100% (one image pixel per screen pixel; the maximum zoom if the fitted image is already that large) |
-| Left / Right | Previous / next image in the viewer (back at fit) |
-| Esc or Back | Close the viewer, back at the same scroll position |
-| `r` | Re-check the folder: rescan it, retry failed thumbnails, re-validate cached ones, and re-check which images folder tiles show |
+| Size slider, or pinch over the grid | Resize cells from fit-all up to 256 px. Pinching keeps the thumbnail under the cursor at the same vertical position. |
+| Click a folder or archive, `..`, or breadcrumb | Navigate between folders and archives. |
+| Click an image | Open it in the full-size viewer (scaled down to fit the pane). |
+| Click the file name at the top right (viewer) | Download the original file under its own name. |
+| Pinch in the viewer | Zoom around the cursor, up to 4 screen pixels per image pixel. Two-finger scroll or drag to pan while zoomed. |
+| Double-click in the viewer | Toggle between fit-to-pane and 1:1 (or maximum zoom if the fitted image is already larger than 1:1). |
+| `Left` / `Right` | Previous or next image in the viewer (resets zoom to fit). |
+| `Esc` or Back | Close the viewer and return to the same scroll position. |
+| `r` | Re-check the current folder: rescan entries, retry failed thumbnails, revalidate cached ones, and refresh folder previews. |
 
-Supported images: JPEG, PNG, GIF, WebP, AVIF. Archives: ZIP and CBZ (stored or deflated members; nested
-archives are listed but cannot be opened). Hidden files, macOS junk (`._*`, `.DS_Store`, `__MACOSX`) and
-symlinks are never shown or followed.
+## Supported formats and previews
 
-## How it stays fast
+- **Images:** JPEG, PNG, GIF, WebP, AVIF.
+- **Archives:** ZIP and CBZ (stored or deflated members). Nested archives are listed but cannot be opened.
+- **Ignored entries:** Hidden files, symlinks, and OS metadata (`._*`, `.DS_Store`, `__MACOSX`, `Thumbs.db`, `desktop.ini`) are skipped and never followed.
 
-- **Grid:** one WebGL2 canvas draws every visible cell with a single instanced draw per pass; cell positions
-  come from the instance index, and per-item tiles live in one texture array (tiers 8-512 px) with a small
-  data texture saying which slot holds each item's best tile. Scrolling only changes uniforms.
-- **Thumbnails:** generated on demand, visible first, in worker processes (pyvips, one decode per image for all
-  smaller tiers). Work moves only forward: from the top-left of the view through the look-ahead below, then the
-  look-ahead above, so the workers read neighbouring files and a hard disk (or an archive stored in name order)
-  is read in one direction. Visible camera JPEGs first show their embedded EXIF preview, then the full-quality
-  tile; the look-ahead skips that extra read.
-- **Transport:** one WebSocket carries raw RGBA tiles in batched frames with credit-based flow control, so a
-  scroll never waits behind stale data; the browser never decodes thumbnails.
-- **Cache:** SQLite (WAL) on local disk, with listings persisted so a 100k folder on a network share reopens
-  instantly; files changed in place are detected and their tiles refreshed.
-- **Network shares:** each device gets a fixed number of in-flight operations; a share that stops responding
-  fails fast instead of stalling everything else.
+Folder and archive tiles show up to four preview images. A folder tile uses its own images first (in natural sort order). If there are fewer than four, it pulls from up to 16 child folders and archives in listing order: subfolders contribute their direct images, and archives contribute their own preview selection (top-level images first, then inner folders). Archive previews are cached across runs while the archive is unchanged; folder previews are computed once per run and updated if a source changes.
 
-Design notes and measurements: `docs/spikes.md`.
+## Design notes
+
+- **Grid rendering:** Visible cells are drawn on a single WebGL2 canvas with one instanced draw call per pass. Thumbnails live in a texture array (power-of-two tiers from 8 to 512 px) indexed by a lookup texture, so scrolling only updates shader uniforms.
+- **Thumbnail generation:** Worker processes decode images with `pyvips` and derive smaller tiers from a single decode. Work runs in a forward pass from the top-left of the viewport through the look-ahead below, then the look-ahead above, to keep disk and archive reads sequential. Visible JPEGs display their embedded EXIF preview first when present, then swap in the full-quality tile.
+- **Transport:** Raw RGBA tiles are batched over one WebSocket with credit-based flow control, avoiding browser-side decoding and limiting queued work while scrolling.
+- **Cache and I/O:** Directory listings and thumbnails are stored in a local WAL-mode SQLite database, with in-place file changes detected and refreshed. Per-device concurrency limits keep an unresponsive network share from blocking local I/O.
+
+Measurements and prototype notes are in [`docs/spikes.md`](docs/spikes.md).
 
 ## Development
 
 ```sh
-make test      # unit, API and WebSocket tests
+make test      # unit, API, and WebSocket tests
 make e2e       # browser tests in Chromium and Firefox (HEADED=1 to watch)
-make lint      # flake8, 120 columns
-make fixture   # build .fixtures/ (100k small images, camera-style JPEGs, an edge-case tree)
-make perf      # performance suite against .fixtures (add --headed via the tools.perf CLI for real timings)
+make lint      # flake8 (120 columns)
+make fixture   # build .fixtures/ (100k small images, camera JPEGs, edge cases)
+make perf      # performance suite against .fixtures/
 ```
 
-Headless browsers are fine for correctness, but frame timings are only meaningful headed with the screen
-unlocked (`./venv/bin/python -m tools.perf .fixtures --headed`).
+Headless browsers are fine for correctness tests. For meaningful frame timings, run the performance suite headed with the screen unlocked:
+
+```sh
+./venv/bin/python -m tools.perf .fixtures --headed
+```
