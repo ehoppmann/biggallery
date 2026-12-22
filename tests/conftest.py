@@ -52,7 +52,7 @@ def client_for(settings_for):
     clients = []
 
     def make(root, **kw):
-        client = TestClient(create_app(settings_for(root, **kw), TEST_PORT), base_url=BASE_URL)
+        client = TestClient(create_app(settings_for(root, **kw)), base_url=BASE_URL)
         client.__enter__()
         clients.append(client)
         return client
@@ -78,7 +78,7 @@ def live_server(settings_for):
         sock.bind(('127.0.0.1', 0))
         sock.listen(64)
         port = sock.getsockname()[1]
-        server = uvicorn.Server(uvicorn.Config(create_app(settings_for(root, **kw), port), lifespan='on',
+        server = uvicorn.Server(uvicorn.Config(create_app(settings_for(root, **kw)), lifespan='on',
                                                ws_per_message_deflate=False, log_level='warning'))
         thread = threading.Thread(target=server.run, kwargs={'sockets': [sock]}, daemon=True)
         thread.start()

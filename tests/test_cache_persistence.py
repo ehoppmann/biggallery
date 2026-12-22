@@ -21,6 +21,11 @@ from conftest import ORIGIN, TEST_PORT, decode_frame
 WS_URL = f'ws://127.0.0.1:{TEST_PORT}/ws'
 
 
+def test_a_new_cache_directory_is_private_to_the_user(tmp_path):
+    Cache(str(tmp_path / 'cache' / 'c.sqlite'), 1 << 30).close()
+    assert (tmp_path / 'cache').stat().st_mode & 0o777 == 0o700
+
+
 def test_eviction_keeps_the_database_under_its_cap(tmp_path):
     cap = 4 * 1024 * 1024
     cache = Cache(str(tmp_path / 'c.sqlite'), cap, evict_every=0)

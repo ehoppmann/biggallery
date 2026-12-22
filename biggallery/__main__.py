@@ -4,6 +4,9 @@ import os
 import sys
 from typing import Callable, NamedTuple
 
+if sys.platform == 'win32':
+    sys.exit('biggallery runs on macOS and Linux; on Windows, try it under WSL2 (untested).')
+
 os.environ.setdefault('VIPS_CONCURRENCY', '1')
 
 import uvicorn  # noqa: E402
@@ -11,9 +14,11 @@ import uvicorn  # noqa: E402
 from biggallery import configfile, vfs  # noqa: E402
 from biggallery.config import DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
-from biggallery.utils import at_least, bind_free_port, parse_size  # noqa: E402
+from biggallery.utils import at_least, bind_address, bind_free_port, parse_address, parse_size, user_dirs  # noqa: E402
 
-CONFIG_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
+_config_home, _cache_home = user_dirs()
+CONFIG_PATH = os.path.join(_config_home, 'biggallery', 'config.yaml')
+CACHE_DIR = os.path.join(_cache_home, 'biggallery')
 
 
 class Option(NamedTuple):
@@ -52,10 +57,14 @@ def settings_from_args(argv, config_path):
     :rtype: Settings
     """
     ap = argparse.ArgumentParser(prog='biggallery', description='Browse a folder tree of images in the browser.',
-                                 epilog=f'Every option can also be set in {config_path} (see config.yaml.example).')
+                                 epilog=f'Every option except --listen can also be set in {config_path} '
+                                        '(see config.yaml.example).')
     ap.add_argument('path', nargs='?', default='.', help='root folder (default: current directory)')
     for option in OPTIONS:
         ap.add_argument(option.flag, metavar=option.metavar, help=f'{option.help} (default {option.default})')
+    ap.add_argument('--listen', metavar='IP:PORT',
+                    help='IPv4 address and port to listen on, e.g. 0.0.0.0:20000 for every network interface; there is '
+                         f'no password (default: 127.0.0.1, first free port from {DEFAULT_PORT})')
     args = ap.parse_args(argv)
     try:
         from_file = configfile.load(config_path)
@@ -76,12 +85,16 @@ def settings_from_args(argv, config_path):
                 values[option.key] = option.parse(text)
             except ValueError as exc:
                 ap.error(f'{source}: {exc}')
+    if args.listen is not None:
+        try:
+            values['listen'] = parse_address(args.listen)
+        except ValueError as exc:
+            ap.error(f'--listen: {exc}')
     try:
         root = vfs.canonical_root(args.path)
     except OSError as exc:
         ap.error(f'cannot open {args.path}: {exc.strerror}')
-    cache_dir = os.path.join(os.path.expanduser('~/Library/Caches'), 'biggallery')
-    return Settings(root=root, cache_dir=cache_dir, **values)
+    return Settings(root=root, cache_dir=CACHE_DIR, **values)
 
 
 def main(argv=None):
@@ -92,11 +105,18 @@ def main(argv=None):
     :rtype: int
     """
     settings = settings_from_args(argv, CONFIG_PATH)
-    sock = bind_free_port(DEFAULT_PORT)
-    port = sock.getsockname()[1]
-    app = create_app(settings, port)
-    print(f'biggallery: serving {settings.root} (thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
-          f'  open http://127.0.0.1:{port}/', flush=True)
+    try:
+        sock = bind_address(*settings.listen) if settings.listen else bind_free_port(DEFAULT_PORT)
+    except OSError as exc:
+        sys.exit(f'biggallery: {exc.strerror}')
+    ip, port = sock.getsockname()
+    app = create_app(settings)
+    print(f'biggallery: serving {vfs.display_name(settings.root)} '
+          f'(thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
+          f'  open http://{ip}:{port}/', flush=True)
+    if not ip.startswith('127.'):
+        print(f'  warning: anyone who can reach {ip}:{port} can view and download these photos; there is no password',
+              flush=True)
     server_config = uvicorn.Config(app, ws_per_message_deflate=False, log_level='warning', lifespan='on')
     uvicorn.Server(server_config).run(sockets=[sock])
     return 0

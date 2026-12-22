@@ -5,9 +5,10 @@ import pathlib
 import re
 
 import pytest
+import uvicorn
 
 from biggallery import configfile
-from biggallery.__main__ import OPTIONS, settings_from_args
+from biggallery.__main__ import OPTIONS, main, settings_from_args
 from biggallery.config import DEFAULT_CACHE_MAX, Settings
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -61,6 +62,8 @@ def test_yaml_number_forms_are_read_as_text(tmp_path):
     (['--lookahead-screens', 'inf'], '', "--lookahead-screens: must be a number of at least 0: 'inf'"),
     (['--names-from', '1.5'], '', "--names-from: not a whole number: '1.5'"),
     (['--names-from', '12'], '', "--names-from: must be a whole number of at least 32: '12'"),
+    (['--listen', 'nas.local:80'], '', '--listen: not an IPv4 address and port'),
+    ([], 'listen: 0.0.0.0:20000\n', 'config.yaml: unknown settings listen'),
     ([], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
     ([], 'lookahead_screens: nan\n', "config.yaml: lookahead_screens: must be a number of at least 0: 'nan'"),
     (['--cache-max', '1G'], 'cache_max: lots\n', "config.yaml: cache_max: not a size: 'lots'"),
@@ -86,11 +89,18 @@ def test_every_option_is_a_setting_and_documented_with_its_default():
         assert re.search(row, readme, re.MULTILINE), f'README.md has no table row for {option.flag}'
 
 
+def test_listen_is_set_on_the_command_line_only(tmp_path):
+    path = str(tmp_path / 'none.yaml')
+    assert settings_from_args([str(tmp_path)], path).listen is None
+    assert settings_from_args([str(tmp_path), '--listen', '0.0.0.0:20000'], path).listen == ('0.0.0.0', 20000)
+
+
 def test_help_lists_exactly_the_documented_options():
     out = io.StringIO()
     with contextlib.redirect_stdout(out), pytest.raises(SystemExit):
         settings_from_args(['--help'], 'unused.yaml')
-    assert set(re.findall(r'--[a-z][a-z-]+', out.getvalue())) == {option.flag for option in OPTIONS} | {'--help'}
+    flags = {option.flag for option in OPTIONS} | {'--help', '--listen'}
+    assert set(re.findall(r'--[a-z][a-z-]+', out.getvalue())) == flags
 
 
 def test_the_example_shows_the_defaults(tmp_path):
@@ -99,3 +109,11 @@ def test_the_example_shows_the_defaults(tmp_path):
     path = tmp_path / 'config.yaml'
     path.write_text(re.sub(r'^# (\w+: )', r'\1', example, flags=re.MULTILINE))
     assert settings_from_args([str(tmp_path)], str(path)) == settings_from_args([str(tmp_path)], str(tmp_path / 'x'))
+
+
+def test_the_startup_line_shows_a_root_that_is_not_utf8(monkeypatch, capsys):
+    monkeypatch.setattr('biggallery.__main__.settings_from_args',
+                        lambda *args: Settings(root='/photos/bad\udcff', cache_dir='unused'))
+    monkeypatch.setattr(uvicorn.Server, 'run', lambda self, sockets: sockets[0].close())
+    assert main([]) == 0
+    assert 'serving /photos/bad\ufffd ' in capsys.readouterr().out

@@ -3,6 +3,7 @@ import asyncio
 import contextlib
 import json
 import os
+import re
 import time
 
 from starlette.applications import Starlette
@@ -32,10 +33,13 @@ _SECURITY_HEADERS = [
 ]
 
 
+# DNS rebinding turns a web page's own domain into this server's address, so a domain name in Host is refused; a page
+# cannot fake an address there. 0.0.0.0 is refused too: some browsers let public pages reach local servers through it.
+_HOST = re.compile(rb'(localhost|[1-9]\d{0,2}(\.\d{1,3}){3})(:\d+)?')
+
+
 class Guard:
     """ASGI middleware: Host/Origin/Sec-Fetch-Site checks and security headers.
-
-    The port is read from ``app.state.port`` at request time, since it is only known after binding.
 
     :param app: the wrapped ASGI app
     """
@@ -46,19 +50,18 @@ class Guard:
     async def __call__(self, scope, receive, send):
         if scope['type'] not in ('http', 'websocket'):
             return await self.app(scope, receive, send)
-        port = self.app.state.port
-        hosts = {f'127.0.0.1:{port}'.encode(), f'localhost:{port}'.encode()}
         headers = dict(scope['headers'])
-        if headers.get(b'host') not in hosts:
+        host = headers.get(b'host', b'')
+        if not _HOST.fullmatch(host):
             return await self._reject(scope, send, 421)
         if scope['type'] == 'websocket':
-            if headers.get(b'origin') not in {b'http://' + h for h in hosts}:
+            if headers.get(b'origin') != b'http://' + host:
                 return await self._reject(scope, send, 403)
             return await self.app(scope, receive, send)
         site = headers.get(b'sec-fetch-site', b'none')
         if scope['path'].startswith('/api/') and site not in (b'same-origin', b'none'):
             return await self._reject(scope, send, 403)
-        csp = (f"default-src 'self'; connect-src 'self' ws://127.0.0.1:{port} ws://localhost:{port}; "
+        csp = (f"default-src 'self'; connect-src 'self' ws://{host.decode()}; "
                f"img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'").encode()
 
         async def send_with_headers(message):
@@ -375,7 +378,8 @@ async def ws_endpoint(websocket):
                     session.on_ack(int(msg.get('bytes', 0)))
             elif kind == 'view':
                 loc = msg.get('loc')
-                session.viewing = c.listings.root_id if loc == 'root' else loc
+                if isinstance(loc, str):
+                    session.viewing = c.listings.root_id if loc == 'root' else loc
     except WebSocketDisconnect:
         pass
     finally:
@@ -385,11 +389,10 @@ async def ws_endpoint(websocket):
             task.cancel()
 
 
-def create_app(settings, port=0):
+def create_app(settings):
     """Build the ASGI app.
 
     :param settings: :class:`biggallery.config.Settings`
-    :param int port: port the server listens on (used by the Host/Origin checks)
     :return: the app
     :rtype: starlette.applications.Starlette
     """
@@ -414,7 +417,6 @@ def create_app(settings, port=0):
         WebSocketRoute('/ws', ws_endpoint),
         Mount('/static', app=StaticFiles(directory=STATIC_DIR), name='static'),
     ], lifespan=lifespan)
-    app.state.port = port
     return GuardedApp(app)
 
 
@@ -423,5 +425,5 @@ class GuardedApp(Guard):
 
     @property
     def state(self):
-        """The wrapped app's state (``port``, ``components``)."""
+        """The wrapped app's state (``components``)."""
         return self.app.state
