@@ -1,4 +1,4 @@
-"""The optional config file, ``~/Library/Preferences/biggallery/config.yaml``: command-line option values by name."""
+"""The optional per-user config file, ``biggallery/config.yaml``: command-line option values by name."""
 import yaml
 
 

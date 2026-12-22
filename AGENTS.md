@@ -1,9 +1,9 @@
 # Working on biggallery
 
 ## Repo basics
-- macOS, Python 3.12 via `./venv/bin/python` (create with `make up`). Backend in `biggallery/`, WebGL2 UI in `static/`, tests in `tests/`, perf/fixtures in `tools/`, perf notes in `docs/spikes.md`.
-- Checks: `make lint` (flake8, 120 cols), `make test` (fast suite), `make e2e` (Chromium + Firefox), `make perf` (headed against `.fixtures` for real timings).
-- Project rules: never write to browsed directories; keep config/cache under `~/Library/{Preferences,Caches}/biggallery`; enforce root-path containment; skip hidden files, symlinks, and OS metadata.
+- macOS and Linux (not Windows), Python 3.12 via `./venv/bin/python` (create with `make up`). Backend in `biggallery/`, WebGL2 UI in `static/`, tests in `tests/`, perf/fixtures in `tools/`, perf notes in `docs/spikes.md`.
+- Checks: `make lint` (flake8, 120 cols), `make test` (fast suite), `make e2e` (Chromium + Firefox), `make perf` (macOS only; headed against `.fixtures` for real timings).
+- Project rules: never write to browsed directories; keep config/cache under `~/Library/{Preferences,Caches}/biggallery` on macOS and the XDG directories on Linux (`utils.user_dirs`); enforce root-path containment; skip hidden files, symlinks, and OS metadata.
 
 ## Planning (non-trivial changes)
 - Research the codebase first and challenge unclear requirements. Err on the side of asking about ambiguities that materially change behavior or design, batched early.

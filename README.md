@@ -1,6 +1,6 @@
 # biggallery
 
-biggallery is a local web-based image gallery and photo browser for macOS, built for very large directories—including single folders with 100,000 or more images—as well as ZIP and CBZ archives.
+biggallery is a local web-based image gallery and photo browser for macOS and Linux, built for very large directories—including single folders with 100,000 or more images—as well as ZIP and CBZ archives.
 
 It serves a folder list on the left and a zoomable WebGL2 thumbnail grid on the right, listens on `127.0.0.1` only, and works over local disks or NAS/SMB network shares. Cache and config stay in standard OS locations; the directories you browse are never written to.
 
@@ -21,12 +21,14 @@ This is shared since it may be a useful utility, but is not intended to represen
 
 ## Getting started
 
-Requires macOS and Python 3.12.
+Requires macOS or Linux, and Python 3.12. Windows is not supported (WSL2 may work but is untested).
 
 ```sh
 make up          # create ./venv and install dependencies
 make browsers    # install Chromium and Firefox for Playwright (only needed for e2e and perf tests)
 ```
+
+On Debian and Ubuntu, `make up` also needs the `python3.12-venv` package, and the Playwright browsers need system libraries: `./venv/bin/python -m playwright install-deps chromium firefox`.
 
 ## Usage
 
@@ -72,11 +74,11 @@ Prepare two viewport heights of thumbnails above and below the visible area:
 
 ### Configuration file
 
-Defaults you want on every run can go in `~/Library/Preferences/biggallery/config.yaml`. Copy [`config.yaml.example`](config.yaml.example) and uncomment the keys you want to override.
+Defaults you want on every run can go in `~/Library/Preferences/biggallery/config.yaml` on macOS or `~/.config/biggallery/config.yaml` on Linux. Copy [`config.yaml.example`](config.yaml.example) and uncomment the keys you want to override.
 
 Config keys match CLI flags with underscores instead of hyphens (`--cache-max` becomes `cache_max`). Command-line flags override the file for that run, and biggallery never writes to it. Unreadable files, unknown keys, or invalid values cause startup to fail with an error naming the source.
 
-The cache is stored in a single SQLite file under `~/Library/Caches/biggallery` and shared across instances.
+The cache is stored in a single SQLite file under `~/Library/Caches/biggallery` on macOS or `~/.cache/biggallery` on Linux, and shared across instances. On Linux, `$XDG_CONFIG_HOME` and `$XDG_CACHE_HOME` are honored.
 
 ## Controls
 
@@ -117,8 +119,8 @@ Measurements and prototype notes are in [`docs/spikes.md`](docs/spikes.md).
 make test      # unit, API, and WebSocket tests
 make e2e       # browser tests in Chromium and Firefox (HEADED=1 to watch)
 make lint      # flake8 (120 columns)
-make fixture   # build .fixtures/ (100k small images, camera JPEGs, edge cases)
-make perf      # performance suite against .fixtures/
+make fixture   # build .fixtures/ (100k small images, camera JPEGs, edge cases; macOS only, uses APFS clones)
+make perf      # performance suite against .fixtures/ (macOS only)
 ```
 
 Headless browsers are fine for correctness tests. For meaningful frame timings, run the performance suite headed with the screen unlocked:
