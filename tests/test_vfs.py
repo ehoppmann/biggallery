@@ -24,7 +24,16 @@ def test_scan_filters_and_classifies(tree):
 
 def test_canonical_root_fixes_case(tmp_path):
     (tmp_path / 'Photos').mkdir()
+    if not (tmp_path / 'photos').exists():
+        pytest.skip('the temporary directory is on a case-sensitive filesystem')
     assert vfs.canonical_root(str(tmp_path / 'photos')).endswith('/Photos')
+
+
+def test_canonical_root_resolves_a_symlinked_root(tmp_path):
+    (tmp_path / 'Photos').mkdir()
+    (tmp_path / 'link').symlink_to('Photos')
+    root = vfs.canonical_root(str(tmp_path / 'link'))
+    assert root.endswith('/Photos') and root == vfs.canonical_root(str(tmp_path / 'Photos'))
 
 
 @pytest.mark.parametrize('rel', [('link.jpg',), ('linkdir', 'alpha.png'), ('outside.jpg',)])

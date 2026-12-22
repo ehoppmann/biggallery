@@ -4,6 +4,9 @@ import os
 import sys
 from typing import Callable, NamedTuple
 
+if sys.platform == 'win32':
+    sys.exit('biggallery runs on macOS and Linux; on Windows, try it under WSL2 (untested).')
+
 os.environ.setdefault('VIPS_CONCURRENCY', '1')
 
 import uvicorn  # noqa: E402
@@ -96,7 +99,8 @@ def main(argv=None):
     sock = bind_free_port(DEFAULT_PORT)
     port = sock.getsockname()[1]
     app = create_app(settings, port)
-    print(f'biggallery: serving {settings.root} (thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
+    print(f'biggallery: serving {vfs.display_name(settings.root)} '
+          f'(thumbnail cache cap {settings.cache_max / 1024 ** 3:.1f} GiB)\n'
           f'  open http://127.0.0.1:{port}/', flush=True)
     server_config = uvicorn.Config(app, ws_per_message_deflate=False, log_level='warning', lifespan='on')
     uvicorn.Server(server_config).run(sockets=[sock])

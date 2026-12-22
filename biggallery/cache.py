@@ -95,7 +95,7 @@ class Cache:
         self._queue = queue.Queue()
         self.evictions = 0
         self.failed_batches = 0
-        os.makedirs(os.path.dirname(path), exist_ok=True)
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
         self._create()
         self._writer = threading.Thread(target=self._write_loop, name='bg-cache-writer', daemon=True)
         self._writer.start()
