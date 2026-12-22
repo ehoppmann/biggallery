@@ -69,7 +69,7 @@ class Server:
         sock.listen(64)
         self.url = f'http://127.0.0.1:{sock.getsockname()[1]}'
         self.cache_max = settings.cache_max
-        self._server = uvicorn.Server(uvicorn.Config(create_app(settings, sock.getsockname()[1]), lifespan='on',
+        self._server = uvicorn.Server(uvicorn.Config(create_app(settings), lifespan='on',
                                                      ws_per_message_deflate=False, log_level='warning'))
         self._thread = threading.Thread(target=self._server.run, kwargs={'sockets': [sock]}, daemon=True)
 

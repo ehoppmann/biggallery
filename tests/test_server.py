@@ -24,9 +24,22 @@ def test_rejects_foreign_host_and_cross_site(tree, client_for):
     assert client.get('/api/list', headers={'sec-fetch-site': 'cross-site'}).status_code == 403
     assert client.get('/api/list', headers={'sec-fetch-site': 'same-site'}).status_code == 403
     assert client.get('/api/list', headers={'sec-fetch-site': 'same-origin'}).status_code == 200
-    with pytest.raises(WebSocketDisconnect):
-        with client.websocket_connect(WS_URL, headers={'origin': 'http://evil.example'}) as ws:
-            ws.receive_text()
+    for origin in ('http://evil.example', 'http://127.0.0.1:9999'):
+        with pytest.raises(WebSocketDisconnect):
+            with client.websocket_connect(WS_URL, headers={'origin': origin}) as ws:
+                ws.receive_text()
+
+
+@pytest.mark.parametrize('host, status', [
+    ('localhost:8765', 200), ('192.168.1.5:20000', 200), ('192.168.1.5', 200),
+    ('a.co:8765', 421), ('192.168.1.5.evil.example:8765', 421), ('0.0.0.0:8765', 421),
+    ('127.0.0.1:1; x', 421), ('', 421),
+])
+def test_hosts_are_localhost_or_an_address(tree, client_for, host, status):
+    resp = client_for(tree).get('/api/list', headers={'host': host})
+    assert resp.status_code == status
+    if status == 200:
+        assert f"connect-src 'self' ws://{host};" in resp.headers['content-security-policy']
 
 
 def test_security_headers_and_listing(tree, client_for):

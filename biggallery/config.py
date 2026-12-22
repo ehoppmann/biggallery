@@ -53,6 +53,7 @@ class Settings:
     :param float lookahead_screens: screens of look-ahead above and below the viewport
     :param int names_from: cell size (CSS px) from which file names are shown under thumbnails
     :param int workers: number of thumbnail worker processes
+    :param tuple listen: ``(ip, port)`` to listen on, or None for the first free port on 127.0.0.1
     """
 
     root: str
@@ -61,3 +62,4 @@ class Settings:
     lookahead_screens: float = DEFAULT_LOOKAHEAD_SCREENS
     names_from: int = DEFAULT_NAMES_FROM
     workers: int = dataclasses.field(default_factory=lambda: os.cpu_count() or 4)
+    listen: tuple | None = None

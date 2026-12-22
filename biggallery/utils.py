@@ -2,6 +2,7 @@
 import bisect
 import errno
 import hashlib
+import ipaddress
 import math
 import os
 import re
@@ -130,6 +131,39 @@ def bitmap_indices(bitmap, start, lo, hi):
             if byte & (1 << bit) and lo <= base + bit < hi:
                 out.append(base + bit)
     return out
+
+
+def parse_address(text):
+    """Parse an IPv4 address and port such as ``0.0.0.0:20000``.
+
+    :param str text: ``ip:port``
+    :return: ``(ip, port)``
+    :rtype: tuple[str, int]
+    """
+    ip, _, port = text.rpartition(':')
+    try:
+        ipaddress.IPv4Address(ip)
+        if re.fullmatch('[0-9]{1,5}', port) and int(port) <= 65535:
+            return ip, int(port)
+    except ValueError:
+        pass
+    raise ValueError(f'not an IPv4 address and port such as 0.0.0.0:20000: {text!r}')
+
+
+def bind_address(ip, port):
+    """Bind a listening socket on exactly ``ip`` and ``port``.
+
+    :param str ip: IPv4 address; ``0.0.0.0`` for every interface
+    :param int port: port
+    :return: the bound socket
+    :rtype: socket.socket
+    :raises OSError: if the address is not available
+    """
+    # macOS lets 0.0.0.0 share a port with a server on 127.0.0.1, which then still gets every local connection.
+    with socket.socket() as probe:
+        if ip == '0.0.0.0' and probe.connect_ex(('127.0.0.1', port)) == 0:
+            raise OSError(errno.EADDRINUSE, f'another server is already listening on 127.0.0.1:{port}')
+    return socket.create_server((ip, port))
 
 
 def bind_free_port(preferred, attempts=50):
