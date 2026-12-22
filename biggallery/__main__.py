@@ -11,9 +11,11 @@ import uvicorn  # noqa: E402
 from biggallery import configfile, vfs  # noqa: E402
 from biggallery.config import DEFAULT_PORT, Settings  # noqa: E402
 from biggallery.server import create_app  # noqa: E402
-from biggallery.utils import at_least, bind_free_port, parse_size  # noqa: E402
+from biggallery.utils import at_least, bind_free_port, parse_size, user_dirs  # noqa: E402
 
-CONFIG_PATH = os.path.join(os.path.expanduser('~/Library/Preferences'), 'biggallery', 'config.yaml')
+_config_home, _cache_home = user_dirs()
+CONFIG_PATH = os.path.join(_config_home, 'biggallery', 'config.yaml')
+CACHE_DIR = os.path.join(_cache_home, 'biggallery')
 
 
 class Option(NamedTuple):
@@ -80,8 +82,7 @@ def settings_from_args(argv, config_path):
         root = vfs.canonical_root(args.path)
     except OSError as exc:
         ap.error(f'cannot open {args.path}: {exc.strerror}')
-    cache_dir = os.path.join(os.path.expanduser('~/Library/Caches'), 'biggallery')
-    return Settings(root=root, cache_dir=cache_dir, **values)
+    return Settings(root=root, cache_dir=CACHE_DIR, **values)
 
 
 def main(argv=None):

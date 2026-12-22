@@ -1,8 +1,9 @@
+import sys
 import unicodedata
 
 import pytest
 
-from biggallery.utils import content_disposition, content_hash, natural_sort_key, parse_size
+from biggallery.utils import content_disposition, content_hash, natural_sort_key, parse_size, user_dirs
 from biggallery.vfs import display_name
 
 
@@ -49,3 +50,30 @@ def test_content_disposition_escapes_the_fallback_and_encodes_the_name():
     assert content_disposition('a%41"b\\c;\r\n.jpg') == (
         'attachment; filename="a_41_b_c;__.jpg"; filename*=UTF-8\'\'a%2541%22b%5Cc%3B%0D%0A.jpg')
     assert content_disposition(display_name('x\udcff.jpg')).endswith("filename*=UTF-8''x%EF%BF%BD.jpg")
+
+
+def test_user_dirs_on_macos_are_under_library_and_ignore_xdg(monkeypatch, tmp_path):
+    monkeypatch.setattr(sys, 'platform', 'darwin')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    monkeypatch.setenv('XDG_CONFIG_HOME', '/xdg/config')
+    monkeypatch.setenv('XDG_CACHE_HOME', '/xdg/cache')
+    assert user_dirs() == (f'{tmp_path}/Library/Preferences', f'{tmp_path}/Library/Caches')
+
+
+@pytest.mark.parametrize('value', [None, '', 'relative/dir'])
+def test_user_dirs_elsewhere_default_to_dot_config_and_dot_cache(monkeypatch, tmp_path, value):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setenv('HOME', str(tmp_path))
+    for variable in ('XDG_CONFIG_HOME', 'XDG_CACHE_HOME'):
+        if value is None:
+            monkeypatch.delenv(variable, raising=False)
+        else:
+            monkeypatch.setenv(variable, value)
+    assert user_dirs() == (f'{tmp_path}/.config', f'{tmp_path}/.cache')
+
+
+def test_user_dirs_elsewhere_follow_absolute_xdg_variables(monkeypatch):
+    monkeypatch.setattr(sys, 'platform', 'linux')
+    monkeypatch.setenv('XDG_CONFIG_HOME', '/xdg/config')
+    monkeypatch.setenv('XDG_CACHE_HOME', '/xdg/cache')
+    assert user_dirs() == ('/xdg/config', '/xdg/cache')

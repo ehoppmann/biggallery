@@ -1,11 +1,13 @@
-"""Generic helpers: natural sort keys, content hashes, byte-size parsing, HTTP download names."""
+"""Generic helpers: natural sort keys, content hashes, byte-size parsing, HTTP download names, per-user directories."""
 import bisect
 import errno
 import hashlib
 import math
+import os
 import re
 import socket
 import struct
+import sys
 import unicodedata
 import urllib.parse
 
@@ -245,3 +247,23 @@ def jpeg_info(read):
             return {'width': width, 'height': height, 'orientation': orientation, 'thumbnail': thumbnail}
         pos += 2 + length
     return None
+
+
+def user_dirs():
+    """Return the per-user base directories for configuration and caches.
+
+    On macOS these are ``~/Library/Preferences`` and ``~/Library/Caches``. Elsewhere they follow the XDG Base
+    Directory spec: ``$XDG_CONFIG_HOME`` and ``$XDG_CACHE_HOME`` when set to absolute paths, else ``~/.config`` and
+    ``~/.cache``.
+
+    :return: ``(config_home, cache_home)``
+    :rtype: tuple[str, str]
+    """
+    if sys.platform == 'darwin':
+        return os.path.expanduser('~/Library/Preferences'), os.path.expanduser('~/Library/Caches')
+    return _xdg_dir('XDG_CONFIG_HOME', '~/.config'), _xdg_dir('XDG_CACHE_HOME', '~/.cache')
+
+
+def _xdg_dir(variable, default):
+    path = os.environ.get(variable, '')
+    return path if os.path.isabs(path) else os.path.expanduser(default)
