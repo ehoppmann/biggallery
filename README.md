@@ -77,7 +77,7 @@ Listen on every network interface, port 20000, to browse from other devices at `
 | `--cache-max` | `cache_max` | `20G` | Thumbnail cache cap (`K`, `M`, `G`, or `T`, binary). Least-recently-used entries are evicted down to 90% of the cap; access times are recorded at most once per hour. |
 | `--lookahead-screens` | `lookahead_screens` | `1` | Screens of thumbnails prepared above and below the visible area. Items outside this window are not generated. |
 | `--names-from` | `names_from` | `120` | Minimum cell size (CSS px) at which file names appear under thumbnails. At least `32`; values above `256` hide names completely. |
-| `--listen` | none | `127.0.0.1`, first free port from `8765` | IPv4 address and port to listen on, such as `0.0.0.0:20000` for every interface. Command line only. **There is no password or encryption:** anyone who can reach the address can view and download everything under `PATH`, including location metadata. Open it by IP address; machine names are refused. |
+| `--listen` | none | `127.0.0.1`, first free port from `8765` | IPv4 address and port to listen on, such as `0.0.0.0:20000` for every interface. Command line only. **There is no password or encryption:** anyone who can reach the address can view and download everything under `PATH`, including location metadata. Open it by IP address or `localhost`; other names are refused. |
 
 ### Configuration file
 
