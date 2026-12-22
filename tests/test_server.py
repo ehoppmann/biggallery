@@ -1,6 +1,8 @@
 import asyncio
 import base64
 import json
+import os
+import shutil
 
 import pytest
 from starlette.websockets import WebSocketDisconnect
@@ -130,3 +132,25 @@ def test_websocket_handshake_never_negotiates_compression(tree, live_server):
     with connect(base.replace('http', 'ws') + '/ws', origin=base, compression='deflate') as ws:
         assert 'sec-websocket-extensions' not in {k.lower() for k in ws.response.headers.keys()}
         assert json.loads(ws.recv())['t'] == 'hello'
+
+
+def test_names_that_are_not_utf8_are_listed_served_and_drawn(tree, tmp_path, client_for):
+    root = tmp_path / 'root'
+    root.mkdir()
+    try:
+        shutil.copyfile(tree / 'top_1.jpg', root / os.fsdecode(b'bad\xff.jpg'))
+    except OSError:
+        pytest.skip('this filesystem refuses names that are not valid UTF-8 (APFS does)')
+    client = client_for(root)
+    listing = client.get('/api/list').json()
+    assert [e[0] for e in listing['entries']] == ['bad\ufffd.jpg']
+    resp = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index=0&download=1')
+    assert resp.status_code == 200 and resp.content == (tree / 'top_1.jpg').read_bytes()
+    assert resp.headers['content-disposition'].endswith("filename*=UTF-8''bad%EF%BF%BD.jpg")
+    with client.websocket_connect(WS_URL, headers=ORIGIN) as ws:
+        ws.receive_text()
+        ws.send_text(json.dumps({'t': 'want', 'id': 1, 'loc': listing['loc'], 'gen': listing['gen'], 'tier': 64,
+                                 'cols': 1, 'visible': [0, 1], 'window': [0, 1], 'missing': all_missing(1),
+                                 'seq': 0}))
+        index, kind, *_ = decode_frame(ws.receive_bytes())[3][0]
+    assert (index, kind) == (0, protocol.REC_PIXELS)

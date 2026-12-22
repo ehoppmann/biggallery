@@ -5,9 +5,10 @@ import pathlib
 import re
 
 import pytest
+import uvicorn
 
 from biggallery import configfile
-from biggallery.__main__ import OPTIONS, settings_from_args
+from biggallery.__main__ import OPTIONS, main, settings_from_args
 from biggallery.config import DEFAULT_CACHE_MAX, Settings
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -99,3 +100,11 @@ def test_the_example_shows_the_defaults(tmp_path):
     path = tmp_path / 'config.yaml'
     path.write_text(re.sub(r'^# (\w+: )', r'\1', example, flags=re.MULTILINE))
     assert settings_from_args([str(tmp_path)], str(path)) == settings_from_args([str(tmp_path)], str(tmp_path / 'x'))
+
+
+def test_the_startup_line_shows_a_root_that_is_not_utf8(monkeypatch, capsys):
+    monkeypatch.setattr('biggallery.__main__.settings_from_args',
+                        lambda *args: Settings(root='/photos/bad\udcff', cache_dir='unused'))
+    monkeypatch.setattr(uvicorn.Server, 'run', lambda self, sockets: sockets[0].close())
+    assert main([]) == 0
+    assert 'serving /photos/bad\ufffd ' in capsys.readouterr().out

@@ -121,17 +121,3 @@ def test_download_names_the_original_file(tree, client_for):
     member = client.get(f'/api/file?loc={flat}&gen={members["gen"]}&index={j}&download=1')
     assert member.status_code == 200
     assert member.headers['content-disposition'] == 'attachment; filename="f_2.jpg"; filename*=UTF-8\'\'f_2.jpg'
-
-
-def test_names_that_are_not_utf8_are_listed_and_served(app_tree, client_for):
-    name = os.fsdecode(b'bad\xff.jpg')
-    try:
-        shutil.copyfile(app_tree / 'top_1.jpg', app_tree / name)
-    except OSError:
-        pytest.skip('this filesystem refuses names that are not valid UTF-8 (APFS does)')
-    client = client_for(app_tree)
-    listing = client.get('/api/list').json()
-    i = image_index(listing, 'bad\ufffd.jpg')
-    resp = client.get(f'/api/file?loc={listing["loc"]}&gen={listing["gen"]}&index={i}&download=1')
-    assert resp.status_code == 200 and resp.content == (app_tree / 'top_1.jpg').read_bytes()
-    assert resp.headers['content-disposition'].endswith("filename*=UTF-8''bad%EF%BF%BD.jpg")
